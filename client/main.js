@@ -1,6 +1,10 @@
-const {app, BrowserWindow, desktopCapturer, ipcMain, screen, session, globalShortcut, systemPreferences } = require("electron")
+const {app, BrowserWindow, desktopCapturer, ipcMain, screen, session, globalShortcut, systemPreferences, safeStorage } = require("electron")
+const fs = require("node:fs")
 const path = require("node:path")
 const { execFile, execFileSync } = require("node:child_process")
+
+const PROD_URL = "https://3.150.191.215.sslip.io"
+const API_URL = process.env.FRIZZ_API_URL || (app.isPackaged ? PROD_URL : "http://127.0.0.1:8000")
 
 // presses the system play/pause key; built from native/mediakey.swift (npm run build:native)
 const MEDIAKEY = path.join(__dirname, "native", "mediakey")
@@ -131,6 +135,18 @@ function shortcut(accelerator, name) {
     if (!ok) { console.error(`[main] ${accelerator} already taken by another app`) }
 }
 
+// device access code, encrypted with a key macOS keeps in the keychain
+const tokenFile = () => path.join(app.getPath("userData"), app.isPackaged ? "token.bin" : "token-dev.bin")
+
+function loadToken() {
+    if (process.env.FRIZZ_TOKEN) { return process.env.FRIZZ_TOKEN }
+    try {
+        return safeStorage.decryptString(fs.readFileSync(tokenFile()))
+    } catch {
+        // no file yet, or can't be decrypted, so ask for code again
+        return null
+    }
+}
 
 app.whenReady().then(() => {
     // Accessibility lets native/mediakey post the play/pause key (#20). Passing true shows
@@ -193,11 +209,13 @@ app.whenReady().then(() => {
         })
     }))
 
-    // where the API lives and this device's token (#33); PR 2 replaces the env var with sign-in
-    ipcMain.handle("server", () => ({
-        url: process.env.FRIZZ_API_URL || "http://127.0.0.1:8000",
-        token: process.env.FRIZZ_TOKEN || null,
-    }))
+    // where the API lives and this device's access code (#78)
+    ipcMain.handle("server", () => ({ url: API_URL, token: loadToken() }))
+
+    // called once a new code has been tested against the server
+    ipcMain.handle("save-token", (_e, token) => {
+        fs.writeFileSync(tokenFile(), safeStorage.encryptString(token), { mode: 0o600 })
+    })
 
     session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
         try {

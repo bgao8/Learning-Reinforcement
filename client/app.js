@@ -13,7 +13,7 @@
 // quiz.js, pause/resume from media.js. Demo mode (a plain browser, or ?demo / ?preset=<name>)
 // runs on built-in data, so every screen can be designed and screenshotted without the audio
 // pipeline or the server. Presets: hidden, idle, empty, listening, title, title-auto, session, stopped,
-// ended, waiting, question, answered, short, graded, done, countdown (collapsed) and
+// ended, signin, waiting, question, answered, short, graded, done, countdown (collapsed) and
 // countdown-panel (open). Add &nonotch=1 for the floating
 // capsule used on screens without a notch.
 //
@@ -105,6 +105,10 @@
         rec: false,
         busy: false,          // starting or stopping: the record buttons are disabled
         error: "",
+        signedOut: false,     // no working access code: the code screen replaces the session view (#78)
+        code: "",             // the access code being typed
+        codeSaving: false,
+        codeError: "",
         view: "session",      // session | quiz | done
         topics: [],           // one row per quiz this session: { name, time, score }
         title: "",            // optional video title (#25)
@@ -175,6 +179,7 @@
         session: () => ({ mode: "expanded", rec: true, titleSaved: true, title: "Stanford CS229: Lecture 4", topics: T(2) }),
         stopped: () => ({ topics: T(3) }),
         ended: () => ({ mode: "expanded", titleSaved: true, title: "Stanford CS229: Lecture 4", topics: T(3) }),
+        signin: () => ({ mode: "expanded", signedOut: true }),
         waiting: () => Object.assign({ rec: true, topics: T(3) }, quizAt(1, A.slice(0, 1))),
         question: () => Object.assign({ mode: "expanded", rec: true, topics: T(3) }, quizAt(0, [])),
         answered: () => Object.assign({ mode: "expanded", rec: true, topics: T(3) }, answeredAt(0, A.slice(0, 1))),
@@ -354,6 +359,20 @@
         </div>`
     }
 
+    // first launch, or the code was rejected (#78)
+    function signinView() {
+        const can = S.code.trim() && !S.codeSaving
+        return `<div class="body"><div class="stack-12">
+            <div class="lead">Welcome to Frizz</div>
+            <div class="copy">Paste the access code you were given to get started.</div>
+            <div class="title-row">
+                <input id="code-input" type="password" aria-label="Access code" placeholder="frz_…" value="${esc(S.code)}">
+                <button type="button" class="btn btn-white btn-sm" id="code-save" data-action="submitCode" ${can ? "" : "disabled"}>${S.codeSaving ? "Checking…" : "Continue"}</button>
+            </div>
+            ${S.codeError ? `<div class="hint warn" role="alert">${esc(S.codeError)}</div>` : ""}
+        </div></div>`
+    }
+
     function sessionView() {
         if (!S.rec && !S.topics.length) {
             return `<div class="body"><div class="stack-12">
@@ -487,7 +506,8 @@
     }
 
     function panelView() {
-        const body = S.view === "quiz" ? quizView() : S.view === "done" ? doneView() : sessionView()
+        // an open quiz comes first: the code screen waits until it's finished
+        const body = S.view === "quiz" ? quizView() : S.view === "done" ? doneView() : S.signedOut ? signinView() : sessionView()
         return `<section class="panel" aria-label="Frizz">
             ${headView()}
             ${body}
@@ -498,7 +518,7 @@
         </section>`
     }
 
-    const KEEP_FOCUS = ["answer", "title-input"]
+    const KEEP_FOCUS = ["answer", "title-input", "code-input"]
 
     function render() {
         const active = document.activeElement
@@ -619,6 +639,7 @@
 
     function toggleRec() {
         if (S.busy) return
+        if (S.signedOut && !S.rec) return goTo("expanded")   // to the code screen
         return S.rec ? stopListening() : startListening()
     }
 
@@ -719,13 +740,22 @@
     // results screen → back to the video, and to the mode the quiz interrupted
     async function finish() {
         quiz.open = false
-        set({ view: "session", mode: S.back, quiz: [], results: [], checked: false, result: null, picked: null, text: "" })
+        set({ view: "session", mode: S.signedOut ? "expanded" : S.back, quiz: [], results: [], checked: false, result: null, picked: null, text: "" })
         if (DEMO) {
             if (S.rec) later(8000, () => announceQuiz(DEMO_QUIZ.topic, DEMO_QUIZ.questions))
             return
         }
         await pollPending()                  // another quiz may already be waiting...
         if (!quiz.open) quiz.onQuizDone()    // ...if so, stay paused through it
+    }
+
+    async function submitCode() {
+        const code = S.code.trim()
+        if (!code || S.codeSaving) return
+        set({ codeSaving: true, codeError: "" })
+        const error = DEMO ? null : await signIn(code)   // renderer.js
+        if (error) set({ codeSaving: false, codeError: error })
+        else set({ codeSaving: false, signedOut: false, code: "", error: "" })
     }
 
     async function saveTitle() {
@@ -808,6 +838,7 @@
         collapse: closePanel,
         toggleRec,
         saveTitle,
+        submitCode,
         pick: (el) => {
             const q = S.quiz[S.q]
             if (q && q.options) submit(q.options[Number(el.dataset.i)])
@@ -837,6 +868,10 @@
             S.title = e.target.value
             const btn = document.getElementById("title-save")
             if (btn) btn.disabled = !S.title.trim() || S.titleSaving
+        } else if (e.target.id === "code-input") {
+            S.code = e.target.value
+            const btn = document.getElementById("code-save")
+            if (btn) btn.disabled = !S.code.trim() || S.codeSaving
         }
     })
 
@@ -846,6 +881,8 @@
             ACTIONS.checkShort()
         } else if (e.target.id === "title-input" && e.key === "Enter") {
             saveTitle()
+        } else if (e.target.id === "code-input" && e.key === "Enter") {
+            submitCode()
         } else if (e.key === "Escape" && S.mode === "expanded") {
             closePanel()
         }
@@ -878,9 +915,18 @@
     if (!DEMO) {
         quiz.onPending = (pending) => announceQuiz(pending.topic, pending.questions)
         capture.onEnded = () => set({ rec: false, busy: false, error: "Listening stopped: the audio capture ended." })
+        auth.onSignedOut = () => {
+            if (S.signedOut) return   // every failed upload lands here: show the screen once
+            const patch = inQuiz() ? {} : modePatch("expanded")
+            set(Object.assign(patch, { signedOut: true }))
+            if (inQuiz()) return
+            window.api.focus()
+            document.getElementById("code-input").focus()
+        }
     }
 
     render()
+    if (!DEMO) checkSignIn()   // no code, or a rejected one, brings up the code screen
     if (params.get("preset") && params.get("preset").startsWith("countdown")) {
         announceQuiz(DEMO_QUIZ.topic, DEMO_QUIZ.questions)
     }

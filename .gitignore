@@ -4,6 +4,7 @@ CLAUDE.md
 node_modules
 .venv.nosync/
 .venv
+client/dist/
 client/native/mediakey
 client/native/notch
 client/native/videotitle
