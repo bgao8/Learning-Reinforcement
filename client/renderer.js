@@ -1,8 +1,10 @@
 // Capture and the session API. The UI (app.js) calls start() / stop() and reads
 // currentSessionId(); capture.onEnded tells it when the track died on its own.
-// { url, token } from main.js, asked once: every call awaits the same promise
-const server = window.api.server()
-let warnedAuth = false   // log the 401 fix once, not on every chunk
+// { url, token } from main.js: every call awaits the same promise. signIn replaces it.
+let server = window.api.server()
+
+// app.js sets onSignedOut to show the code screen
+const auth = { onSignedOut: null }
 
 // fetch for the Frizz API: takes a path ("/sessions"), adds the server URL and this device's
 // token (#33). Returns the Response like fetch does; callers still check res.ok.
@@ -13,11 +15,36 @@ async function apiFetch(path, options = {}) {
         headers.Authorization = `Bearer ${token}`
     }
     const res = await fetch(`${url}${path}`, { ...options, headers })
-    if (res.status === 401 && !warnedAuth) {
-        warnedAuth = true
-        window.api.log("[auth] token missing or rejected: set FRIZZ_TOKEN and restart")
+    if (res.status === 401) {
+        window.api.log("[auth] access code missing or rejected")
+        // a request sent before a new code was entered can still fail late: ignore that one
+        const current = await server
+        if (auth.onSignedOut && current.token === token) { auth.onSignedOut() }
     }
     return res
+}
+
+// tests a pasted access code, and saves it only if the server accepts it (#78).
+// Returns an error message to show, or null if it worked.
+async function signIn(code) {
+    const { url } = await server
+    let res
+    try {
+        res = await fetch(`${url}/users/me`, { headers: { Authorization: `Bearer ${code}` } })
+    } catch (err) {
+        window.api.log(`[auth] server unreachable: ${err.message}`)
+        return "Can't reach the server. Check your internet and try again."
+    }
+    if (res.status === 401) { return "That code didn't work. Check it and try again." }
+    if (!res.ok) { return "Something went wrong on the server. Try again in a minute." }
+
+    try {
+        await window.api.saveToken(code)
+    } catch (err) {
+        window.api.log(`[auth] couldn't save the code: ${err.message}`)   // still works until the app quits
+    }
+    server = Promise.resolve({ url, token: code })
+    return null
 }
 
 async function createSession() {
@@ -214,8 +241,12 @@ async function stop() {
     }
 }
 
-// says right away whether the token works, instead of a 401 on the first chunk
-apiFetch("/users/me").then(
-    (res) => window.api.log(res.ok ? "[auth] signed in" : `[auth] not signed in (${res.status}): set FRIZZ_TOKEN`),
-    (err) => window.api.log(`[auth] server unreachable: ${err.message}`),
-)
+// app.js calls this at startup, once onSignedOut is set
+async function checkSignIn() {
+    try {
+        const res = await apiFetch("/users/me")
+        window.api.log(res.ok ? "[auth] signed in" : `[auth] not signed in (${res.status})`)
+    } catch (err) {
+        window.api.log(`[auth] server unreachable: ${err.message}`)
+    }
+}
