@@ -6,8 +6,10 @@ const { execFile, execFileSync } = require("node:child_process")
 const PROD_URL = "https://3.150.191.215.sslip.io"
 const API_URL = process.env.FRIZZ_API_URL || (app.isPackaged ? PROD_URL : "http://127.0.0.1:8000")
 
+const NATIVE = app.isPackaged ? path.join(process.resourcesPath, "native") : path.join(__dirname, "native")
+const MEDIAKEY = path.join(NATIVE, "mediakey")
+
 // presses the system play/pause key; built from native/mediakey.swift (npm run build:native)
-const MEDIAKEY = path.join(__dirname, "native", "mediakey")
 // prints the notch's size and position; built from native/notch.swift
 const NOTCH = path.join(__dirname, "native", "notch")
 // prints the playing video's browser window title; built from native/videotitle.swift
