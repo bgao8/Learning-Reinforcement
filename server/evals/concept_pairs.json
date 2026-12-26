@@ -1,0 +1,29 @@
+{
+  "about": "Which saved quizzes should share a concept, judged from their questions before any filing run. Ids are quiz_id prefixes. Quizzes in different fields must never share one. Same-field pairs in neither list are debatable and aren't scored.",
+  "fields": {
+    "cars": ["4d8dc03a", "fb9379da", "d5c4d37a", "26d6392f", "18704240", "88173a05", "10cd4802"],
+    "biology": ["766a184f"],
+    "machine learning": ["6dd99d62", "0bccced4", "66cc17b6"],
+    "ai evals": ["7535c00c", "30d9151b", "e4c1ee88", "40e61753"],
+    "fighting": ["a2716035"],
+    "media ethics": ["6fcbc21f", "0b4ea000"],
+    "strength training": ["b0b757e9", "364d73a7"]
+  },
+  "should_share": [
+    ["6dd99d62", "0bccced4", "linear regression"],
+    ["6dd99d62", "66cc17b6", "linear regression, across sessions"],
+    ["0bccced4", "66cc17b6", "linear regression, across sessions"],
+    ["fb9379da", "d5c4d37a", "storing and deploying energy in the race car"],
+    ["6fcbc21f", "0b4ea000", "disclosure by reviewers"],
+    ["b0b757e9", "364d73a7", "growing the lats, across sessions"],
+    ["88173a05", "10cd4802", "effects of adding power"],
+    ["e4c1ee88", "40e61753", "automated evals"]
+  ],
+  "must_not_share": [
+    ["26d6392f", "88173a05", "aero vs engine power"],
+    ["26d6392f", "10cd4802", "aero vs engine power"],
+    ["18704240", "88173a05", "tire grip vs engine power"],
+    ["18704240", "10cd4802", "tire grip vs engine power"],
+    ["d5c4d37a", "18704240", "energy use over a lap vs tire grip"]
+  ]
+}
