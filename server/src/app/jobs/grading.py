@@ -9,7 +9,7 @@ from pathlib import Path
 from app.db.models import Question
 from app.llm import Message, ModelClient
 
-PROMPT = (Path(__file__).parent.parent / "prompts" / "grading_v1.txt").read_text()
+PROMPT = (Path(__file__).parent.parent / "prompts" / "grading_v2.txt").read_text()
 
 GRADE_SCHEMA = {
     "type": "object",
