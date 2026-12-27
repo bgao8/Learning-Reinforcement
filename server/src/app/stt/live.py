@@ -32,7 +32,7 @@ class LiveSession:
         self._transcriber = transcriber
         self.title = title            # the video title; PATCH /sessions/{id} updates it mid-session
         self.names = NameGlossary()   # names Whisper has written so far, for the Whisper prompt
-        self._windower = AudioWindower()
+        self._windower = AudioWindower(step_s=settings.stt_window_s)
         self.buffer = TranscriptBuffer()
         self.next_seq = 0
         self._window_seq = 0
