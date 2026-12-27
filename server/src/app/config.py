@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     gate_check_every_s: float = 30.0    # at most one topic-shift model call per this many seconds
     gate_force_s: float = 360.0         # force a "length" quiz if none happened for this long
 
+    on_demand_min_s: float = 60.0       # audio needed before "Quiz me now!" works
+
     @property
     def sqlalchemy_url(self) -> str:
         """SQLAlchemy needs the driver named explicitly; we use psycopg (v3)."""
