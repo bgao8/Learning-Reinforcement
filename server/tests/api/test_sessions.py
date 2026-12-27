@@ -15,6 +15,7 @@ import json
 
 from app.api.deps import get_current_user, get_smart_client
 from app.api.sessions import checkpoint_task, get_transcriber, live_sessions, questions_task
+from app.config import settings
 from app.db.models import Concept, Question, Quiz, Session, TranscriptChunk, User
 from app.llm.client import ModelClient
 from app.llm.errors import ModelUnavailable
@@ -210,7 +211,8 @@ def saved_rows(db, session_id):
     ).all()
 
 
-def test_uploads_save_transcript_rows(client, db):
+def test_uploads_save_transcript_rows(client, db, monkeypatch):
+    monkeypatch.setattr(settings, "stt_window_s", 5.0)   # one row per 5 s upload, whatever the app's setting is
     session_id = start(client)
     for seq in range(3):
         client.post(f"/sessions/{session_id}/chunks?seq={seq}", content=audio(5))

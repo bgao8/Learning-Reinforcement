@@ -6,14 +6,41 @@ const { execFile, execFileSync } = require("node:child_process")
 const PROD_URL = "https://3.150.191.215.sslip.io"
 const API_URL = process.env.FRIZZ_API_URL || (app.isPackaged ? PROD_URL : "http://127.0.0.1:8000")
 
-const NATIVE = app.isPackaged ? path.join(process.resourcesPath, "native") : path.join(__dirname, "native")
-const MEDIAKEY = path.join(NATIVE, "mediakey")
+const RELEASES = "https://github.com/bgao8/Learning-Reinforcement/releases/latest"
+const RELEASES_API = "https://api.github.com/repos/bgao8/Learning-Reinforcement/releases/latest"
 
+// "1.0.10" is newer than "1.0.9": compare number by number, not as text
+function isNewer(latest, current) {
+    const a = latest.split(".").map(Number)
+    const b = current.split(".").map(Number)
+    for (let i = 0; i < 3; i++) {
+        if (a[i] !== b[i]) { return a[i] > b[i] }
+    }
+    return false
+}
+
+// inside app.whenReady(): the newer version, or null
+ipcMain.handle("check-update", async () => {
+    if (!app.isPackaged) { return null }
+    try {
+        const res = await fetch(RELEASES_API, { signal: AbortSignal.timeout(5000) })
+        if (!res.ok) { return null }
+        const latest = (await res.json()).tag_name.replace(/^v/, "")
+        return isNewer(latest, app.getVersion()) ? latest : null
+    } catch {
+        return null
+    }
+})
+ipcMain.handle("open-update", () => shell.openExternal(RELEASES))
+
+// the Swift helpers: beside app.asar when packaged, in client/native in development
+const NATIVE = app.isPackaged ? path.join(process.resourcesPath, "native") : path.join(__dirname, "native")
 // presses the system play/pause key; built from native/mediakey.swift (npm run build:native)
+const MEDIAKEY = path.join(NATIVE, "mediakey")
 // prints the notch's size and position; built from native/notch.swift
-const NOTCH = path.join(__dirname, "native", "notch")
+const NOTCH = path.join(NATIVE, "notch")
 // prints the playing video's browser window title; built from native/videotitle.swift
-const VIDEOTITLE = path.join(__dirname, "native", "videotitle")
+const VIDEOTITLE = path.join(NATIVE, "videotitle")
 
 // The island overlay: one fixed, transparent window centered on the notch, big enough for the
 // open panel. The UI animates inside it, so the window itself never moves or resizes (and if

@@ -1,11 +1,19 @@
+import math
+
 import numpy as np
 import pytest
 
-from app.config import settings
+from app.config import Settings, settings
 from app.stt.live import LiveSession, OutOfOrderChunk
 from app.stt.transcriber import SAMPLE_RATE, TranscriptionError, Word
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture(autouse=True)
+def five_second_windows(monkeypatch):
+    """The timings below are written for 5 s windows, whatever the app's setting is."""
+    monkeypatch.setattr(settings, "stt_window_s", 5.0)
 
 
 class FakeTranscriber:
@@ -121,6 +129,20 @@ async def test_gate_timings_come_from_settings(monkeypatch):
     monkeypatch.setattr(settings, "gate_check_every_s", 3.0)
     gate = LiveSession(FakeTranscriber()).gate
     assert (gate.cooldown_s, gate.force_s, gate.check_every_s) == (11.0, 22.0, 3.0)
+
+
+async def test_window_length_comes_from_settings(monkeypatch):
+    monkeypatch.setattr(settings, "stt_window_s", 8.0)
+    fake = FakeTranscriber()
+    await LiveSession(fake).add_chunk(0, loud(17))
+    assert fake.calls == [9, 10]   # 8 s owned plus a 1 s margin on each inner side
+
+
+def test_default_window_fits_groqs_free_limit():
+    # audio arrives in 5 s uploads, and a window goes out with the upload that completes it
+    step = Settings.model_fields["stt_window_s"].default
+    sent = [math.ceil((step * (n + 1) + 1) / 5) * 5 for n in range(200)]
+    assert max(sum(t <= u < t + 60 for u in sent) for t in sent) <= 10
 
 
 # --- Whisper prompt: title, names so far, text before the window ---

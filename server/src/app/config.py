@@ -29,7 +29,10 @@ class Settings(BaseSettings):
     stt_language: str = "en"
     groq_api_key: str | None = None
     groq_stt_model: str = "whisper-large-v3-turbo"   # the same model as stt_model, hosted by Groq
-    groq_timeout_s: float = 10.0    # a window is due every 5 s, so a slower reply falls behind
+    groq_timeout_s: float = 10.0    # much slower than stt_window_s and transcription falls behind
+    # seconds of audio per transcription request. Groq's free plan allows 10 requests a minute:
+    # 6.5 is the shortest that stays within it for ONE listener (6 can hit 11 when uploads bunch up)
+    stt_window_s: float = 6.5
 
     # CheckpointGate timings, in lecture seconds. Short on purpose: frequent quizzes keep
     # the learner paying attention. Earliest topic-shift quiz = cooldown + one check.
