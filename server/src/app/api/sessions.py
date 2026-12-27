@@ -4,7 +4,7 @@ import time
 from datetime import UTC, datetime
 from uuid import UUID
 from functools import cache
-from typing import Annotated
+from typing import Annotated, Literal
 import numpy as np
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -67,6 +67,8 @@ class PendingQuiz(BaseModel):
     quiz_id: UUID | None
     topic: str | None
     questions: list[PendingQuestion]
+    # how the recording is going on the server's side (LiveSession.status); None once it has ended
+    status: Literal["quiz_trouble", "missing_audio", "making"] | None = None
 
 
 @cache
@@ -132,13 +134,16 @@ def pending_questions(session: Session = Depends(get_owned_session), db: DbSessi
         .order_by(Quiz.triggered_at, Question.created_at, Question.prompt)
     ).all()
 
+    live = live_sessions.get(session.session_id)
+    status = live.status if live is not None else None
     if not rows:
-        return PendingQuiz(quiz_id=None, topic=None, questions=[])
+        return PendingQuiz(quiz_id=None, topic=None, questions=[], status=status)
     first_quiz = rows[0].Question.quiz_id
     return PendingQuiz(
         quiz_id=first_quiz,
         topic=rows[0].topic,
         questions=[PendingQuestion.model_validate(r.Question) for r in rows if r.Question.quiz_id == first_quiz],
+        status=status,
     )
 
 
@@ -209,6 +214,10 @@ async def questions_task(client: ModelClient, session_id: UUID, quiz_id: UUID, t
     'ready' if any question survived, 'empty' if there was nothing worth asking (with
     skip_reason saying why), 'failed' on any error. The quiz row always stays.
     """
+    live = live_sessions.get(session_id)   # None if the recording ended meanwhile
+    if live is not None:
+        live.making += 1
+    failed = False
     try:
         with SessionLocal() as db:
             span = load_span(db, session_id, trigger.span_start, trigger.span_end)
@@ -243,11 +252,16 @@ async def questions_task(client: ModelClient, session_id: UUID, quiz_id: UUID, t
             quiz.status, quiz.skip_reason = status, skip_reason   # same commit as the questions
             db.commit()
     except Exception:
+        failed = True
         log.exception("question generation failed for quiz %s", quiz_id)
         try:
             set_quiz_status(quiz_id, "failed")
         except Exception:
             log.exception("couldn't mark quiz %s failed", quiz_id)
+    finally:
+        if live is not None:
+            live.making -= 1
+            live.quiz_failures = live.quiz_failures + 1 if failed else 0
 
 
 def save_pieces(db: DbSession, session_id: UUID, pieces: list[TranscriptPiece]) -> None:

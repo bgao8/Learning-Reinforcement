@@ -229,6 +229,20 @@ async def test_checkpoint_skips_when_model_is_down():
     assert await run_checkpoint(live_until(200), client) is None
 
 
+async def test_failed_checks_count_until_one_works():
+    live = live_until(200)
+    live.shift_failures = 2
+    _, client = make([ModelUnavailable("ollama not running")])
+    await run_checkpoint(live, client)
+    assert (live.shift_failures, live.status) == (3, "quiz_trouble")
+
+    live = live_until(200)
+    live.shift_failures = 3
+    _, client = make(['{"previous_topic": "a", "recent_topic": "a", "reason": "same", "relation": "more_detail"}'])
+    await run_checkpoint(live, client)
+    assert (live.shift_failures, live.status) == (0, None)
+
+
 async def test_checkpoint_skips_silent_previous_minute():
     fake, client = make([])
     live = live_until(200, start=150)  # only the last ~50 s have words

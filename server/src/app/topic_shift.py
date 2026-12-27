@@ -92,7 +92,9 @@ async def run_checkpoint(live: LiveSession, client: ModelClient) -> QuizTrigger 
         result = await detect_shift(client, previous, recent, live.topic_so_far)
     except ModelError as e:
         log.warning("topic-shift check skipped: %s", e)
+        live.shift_failures += 1
         return None
+    live.shift_failures = 0
 
     log.info(
         "topic check at %.0fs [so far: %r]: %r -> %r = %s (%s)",

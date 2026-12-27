@@ -431,6 +431,29 @@ async def test_questions_task_failure_keeps_quiz(db, recording, use_test_db):
 
 # --- quiz status: why a quiz has (or doesn't have) questions ---
 
+@pytest.mark.anyio
+async def test_questions_task_reports_making_then_trouble_until_a_quiz_works(db, recording, use_test_db, monkeypatch):
+    live = LiveSession(FakeTranscriber())
+    monkeypatch.setitem(live_sessions, recording.session_id, live)
+    add_chunks(db, recording.session_id, SPAN_CHUNKS)
+    seen = []
+
+    async def generate(*args):
+        seen.append(live.status)
+        if len(seen) == 1:
+            raise ModelUnavailable("down")
+        return await real(*args)
+
+    real = sessions_api.generate_questions
+    monkeypatch.setattr(sessions_api, "generate_questions", generate)
+
+    await questions_task(llm(), recording.session_id, make_quiz(db, recording.session_id).quiz_id, TRIGGER)
+    assert (seen, live.status) == (["making"], "quiz_trouble")
+
+    await questions_task(llm(answer(question())), recording.session_id, make_quiz(db, recording.session_id).quiz_id, TRIGGER)
+    assert (live.status, live.making) == (None, 0)
+
+
 def test_new_quiz_has_no_status_until_generation_ends(db, recording):
     assert make_quiz(db, recording.session_id).status is None
 

@@ -15,6 +15,10 @@ from app.config import settings
 log = logging.getLogger(__name__)
 
 
+STT_FAILURES = 3     # untranscribed windows in a row before the app is told (about 20 s of audio)
+SHIFT_FAILURES = 3   # same for topic checks
+
+
 class OutOfOrderChunk(Exception):
     """A chunk arrived with a different sequence than what was expected."""
 
@@ -45,6 +49,21 @@ class LiveSession:
         self.topic_so_far: str | None = None
         self.pending_shift = False
         self.pending_end: float | None = None
+        # what status reports: failures in a row, each back to 0 on a success
+        self.stt_failures = 0
+        self.shift_failures = 0
+        self.quiz_failures = 0
+        self.making = 0        # quizzes being generated right now
+
+    @property
+    def status(self) -> str | None:
+        """What the app should tell the user, most serious first, or None if all is well."""
+        # one lost quiz is worth telling: the next try can be minutes away
+        if self.quiz_failures or self.shift_failures >= SHIFT_FAILURES:
+            return "quiz_trouble"
+        if self.stt_failures >= STT_FAILURES:
+            return "missing_audio"
+        return "making" if self.making else None
 
     async def add_chunk(self, seq: int, samples: np.ndarray) -> list[TranscriptPiece]:
         if seq != self.next_seq:
@@ -84,7 +103,9 @@ class LiveSession:
         except TranscriptionError as e:
             # a hosted transcriber can fail (network, rate limit): lose this window, not the upload
             log.warning("window %d (%.0f-%.0f s) not transcribed: %s", seq, window.own_start, window.own_end, e)
+            self.stt_failures += 1
             return None
+        self.stt_failures = 0
         kept = owned_words(window, words)
         self.buffer.add(kept)
         self.names.add([w.text for w in kept])
