@@ -4,6 +4,8 @@
   "description": "",
   "main": "main.js",
   "scripts": {
+    "start": "electron .",
+    "build:native": "swiftc -O native/mediakey.swift -o native/mediakey && swiftc -O native/notch.swift -o native/notch && swiftc -O native/videotitle.swift -o native/videotitle",
     "dist": "npm run build:native && electron-builder --mac"
   },
   "keywords": [],
@@ -23,7 +25,6 @@
     ],
     "mac": {
       "target": [{ "target": "dmg", "arch": ["arm64"] }],
-      "icon": "build/icon.png",
       "identity": "-",
       "hardenedRuntime": false,
       "extendInfo": {
