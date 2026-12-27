@@ -146,6 +146,8 @@ body:not(.no-notch) .island.mode-hidden .catch {
 .btn:disabled { opacity: .45; cursor: default; filter: none; }
 .btn-sm  { height: 32px; padding: 0 12px; border-radius: 16px; font-size: 12px; }
 .btn-lg  { width: 100%; height: 40px; border-radius: 10px; }
+.btn-row { display: flex; gap: 8px; }
+.btn-row .btn { flex: 1; min-width: 0; white-space: nowrap; }
 
 .icon-btn {
     width: 28px; height: 28px; padding: 0; border: 0; cursor: pointer;
@@ -236,6 +238,12 @@ body:not(.no-notch) .island.mode-hidden .catch {
 .row-end { display: inline-flex; align-items: baseline; gap: 4px; flex: 0 0 auto; }
 .row-end .to { min-width: 44px; }   /* "→ 988" and "→ 1061" take the same room, so the deltas line up */
 .center-note { font-size: 12px; line-height: 18px; color: var(--muted); text-align: center; padding: 4px 0; }
+
+.link-btn {
+    flex: none; display: inline-flex; align-items: center; padding: 2px 4px; border: 0; border-radius: 4px;
+    background: none; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer;
+}
+.link-btn:hover { color: var(--text); }
 
 /* title box (#25) */
 .title-row { display: flex; gap: 8px; }
