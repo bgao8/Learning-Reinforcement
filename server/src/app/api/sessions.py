@@ -174,21 +174,7 @@ async def checkpoint_task(live: LiveSession, client: ModelClient, smart_client: 
     try:
         trigger = await run_checkpoint(live, client)
         if trigger is not None:
-            # own DB session: the request's session is closed by the time this runs
-            with SessionLocal() as db:
-                quiz = Quiz(
-                    session_id=session_id,
-                    trigger_reason=trigger.reason,
-                    span_start_ts=trigger.span_start,
-                    span_end_ts=trigger.span_end,
-                    topic=trigger.topic,
-                )
-                db.add(quiz)
-                db.commit()
-                quiz_id = quiz.quiz_id
-            log.info("quiz triggered for %s: %s", session_id, trigger.reason)
-            # separate task so the slow LLM call doesn't hold live.checking and skip shift checks
-            _spawn(questions_task(smart_client, session_id, quiz_id, trigger))
+            start_quiz(session_id, trigger, smart_client)
     except Exception:
         log.exception("checkpoint failed for %s", session_id)
     finally:
@@ -215,8 +201,6 @@ async def questions_task(client: ModelClient, session_id: UUID, quiz_id: UUID, t
     skip_reason saying why), 'failed' on any error. The quiz row always stays.
     """
     live = live_sessions.get(session_id)   # None if the recording ended meanwhile
-    if live is not None:
-        live.making += 1
     failed = False
     try:
         with SessionLocal() as db:
@@ -269,3 +253,23 @@ def save_pieces(db: DbSession, session_id: UUID, pieces: list[TranscriptPiece]) 
         db.add(TranscriptChunk(session_id=session_id, seq=p.seq, text_=p.text, start_ts=p.start, end_ts=p.end))
 
     db.commit()
+
+def start_quiz(session_id: UUID, trigger: QuizTrigger, smart_client: ModelClient) -> UUID:
+    """Save a quiz row and start writing its questions in the background."""
+    with SessionLocal() as db:
+        quiz = Quiz(
+            session_id=session_id,
+            trigger_reason=trigger.reason,
+            span_start_ts=trigger.span_start,
+            span_end_ts=trigger.span_end,
+            topic=trigger.topic,
+        )
+        db.add(quiz)
+        db.commit()
+        quiz_id = quiz.quiz_id
+    log.info("quiz triggered for %s: %s", session_id, trigger.reason)
+    live = live_sessions.get(session_id)
+    if live is not None:
+        live.making += 1
+    _spawn(questions_task(smart_client, session_id, quiz_id, trigger))
+    return quiz_id
