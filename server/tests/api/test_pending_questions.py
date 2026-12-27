@@ -51,7 +51,7 @@ def pending(api, session_id):
 
 
 def test_nothing_pending(api, recording):
-    assert pending(api, recording.session_id) == {"quiz_id": None, "topic": None, "questions": [], "status": None}
+    assert pending(api, recording.session_id) == {"quiz_id": None, "topic": None, "questions": [], "status": None, "last_quiz": None}
 
 
 def test_returns_oldest_quiz_with_its_questions(api, db, recording):

@@ -12,9 +12,9 @@
 // Real mode (in Electron): capture and the session API come from renderer.js, quiz data from
 // quiz.js, pause/resume from media.js. Demo mode (a plain browser, or ?demo / ?preset=<name>)
 // runs on built-in data, so every screen can be designed and screenshotted without the audio
-// pipeline or the server. Presets: hidden, idle, empty, listening, title, title-auto, session, stopped,
+// pipeline or the server. Presets: hidden, idle, empty, listening, title, title-auto, title-edit, session, stopped,
 // ended, access, offline-start, starting, no-sound, unheard, paused, offline, lost,
-// quiz-trouble, missing-audio, making, signin,
+// quiz-trouble, missing-audio, making, asking, too-early, nothing-new, signin,
 // waiting, question, answered, short, graded, done, countdown (collapsed) and countdown-panel
 // (open). Add &nonotch=1 for the floating capsule used on screens without a notch.
 //
@@ -106,6 +106,9 @@
         rec: false,
         busy: false,          // starting or stopping: the record buttons are disabled
         error: "",
+        asking: false,        // "Quiz me now!" was clicked and its quiz hasn't arrived yet (#92)
+        askNote: "",          // why there's no quiz: nothing to ask, it failed...
+        askFrom: 0,           // "Quiz me now!" is locked until then (performance.now() time)
         status: null,         // a key of STATUS: what's wrong with listening, if anything
         signedOut: false,     // no working access code: the code screen replaces the session view (#78)
         code: "",             // the access code being typed
@@ -113,9 +116,13 @@
         codeError: "",
         view: "session",      // session | quiz | done
         topics: [],           // one row per quiz this session: { name, time, score }
-        title: "",            // optional video title (#25)
+        title: "",            // the video's title, saved on the server: detected or typed (#25)
+        titleDraft: "",       // what's in the title box
+        titleAsk: false,      // nothing was detected in time: offer the box
+        titleEditing: false,  // "Edit" was clicked
+        titleDone: false,     // stop offering it: dismissed, or a quiz was made without it
         titleSaved: false,
-        titleAuto: false,     // the saved title was detected from the browser, not typed: still offered for editing
+        titleAuto: false,     // detected from the browser, not typed
         titleSaving: false,
         titleError: "",
         topic: "",            // the open quiz's topic
@@ -149,6 +156,19 @@
         making: { bar: "Making quiz", text: "Writing questions about what you just heard.", calm: true, wave: true },
         paused: { bar: "Paused", text: "Play your video to continue.", calm: true },
     }
+    // under the "Quiz me now!" button, when a click doesn't lead to a quiz
+    const askNotes = {
+        too_early: (s) => `Keep listening: about ${s} more second${s === 1 ? "" : "s"} until there's enough for a quiz.`,
+        no_speech: "Frizz hasn't heard anyone talking yet, so there's nothing to ask about.",
+        empty: "Nothing new to ask about yet. Keep listening, then try again.",
+        failed: "Couldn't make that quiz. Try again.",
+        error: "Couldn't ask for a quiz. Try again.",
+    }
+
+    // the server needs 60 s of audio (on_demand_min_s); it arrives in 5 s pieces, so allow a bit more
+    const ASK_LOCK_MS = 62000
+    const ASK_GIVE_UP_MS = 100000   // past the server's 90 s limit: never leave the video paused for good
+
     const STATUS_MS = 1000      // how often to check
 
     const COUNTDOWN_S = 5       // "Quiz in 5, 4, 3, 2, 1", then the quiz opens and the video pauses
@@ -193,8 +213,9 @@
         idle: () => ({}),
         empty: () => OPEN,
         listening: () => ({ rec: true }),
-        title: () => ({ mode: "expanded", rec: true, title: "Stanford CS229: Lecture 4" }),
+        title: () => ({ mode: "expanded", rec: true, titleAsk: true, titleDraft: "Stanford CS229: Lecture 4" }),
         "title-auto": () => ({ mode: "expanded", rec: true, title: "Stanford CS229: Lecture 4", titleSaved: true, titleAuto: true }),
+        "title-edit": () => ({ mode: "expanded", rec: true, title: "Stanford CS229: Lecture 4", titleSaved: true, titleAuto: true, titleEditing: true, titleDraft: "Stanford CS229: Lecture 4" }),
         session: () => ({ mode: "expanded", rec: true, titleSaved: true, title: "Stanford CS229: Lecture 4", topics: T(2) }),
         stopped: () => ({ topics: T(3) }),
         ended: () => ({ mode: "expanded", titleSaved: true, title: "Stanford CS229: Lecture 4", topics: T(3) }),
@@ -208,6 +229,9 @@
         "quiz-trouble": () => ({ mode: "expanded", rec: true, status: "quiz_trouble", topics: T(2) }),
         "missing-audio": () => ({ mode: "expanded", rec: true, status: "missing_audio", topics: T(2) }),
         making: () => ({ mode: "expanded", rec: true, status: "making", topics: T(2) }),
+        asking: () => ({ mode: "expanded", rec: true, status: "making", asking: true, topics: T(2) }),
+        "too-early": () => ({ mode: "expanded", rec: true, titleSaved: true, title: "Stanford CS229: Lecture 4", askFrom: performance.now() + 25000 }),
+        "nothing-new": () => ({ mode: "expanded", rec: true, topics: T(2), askNote: askNotes.empty }),
         lost: () => ({ mode: "expanded", rec: true, status: "lost", topics: T(2) }),
         signin: () => ({ mode: "expanded", signedOut: true }),
         waiting: () => Object.assign({ rec: true, topics: T(3) }, quizAt(1, A.slice(0, 1))),
@@ -226,9 +250,13 @@
     let sessionStart = Date.now()
     let timers = []
     let countdownTimer = null   // ticks the countdown; kept apart from timers, which stopping clears
+    let snoozed = null          // the quiz waiting behind "Later", so "Quiz me now!" can open it
+    let askTimer = null         // gives up waiting for a quiz that was asked for
+    let lockTimer = null        // counts down until "Quiz me now!" unlocks
     let snoozeTimer = null      // brings a snoozed quiz back
     let statusTimer = null      // checks for silence and failed uploads while listening
     let quizClosedAt = 0        // the video was paused until then, so that silence doesn't count
+    let titleAskTimer = null    // offers the title box if nothing is detected
     let titleTimer = null       // looks for the playing video's title early in a session
 
     // the island: built once and kept, so its size can animate; render() fills band and content
@@ -372,16 +400,23 @@
 
     // optional video title (#25): offered while listening, until typed and saved or the first quiz.
     // A detected title is already saved but stays here, so a wrong guess can be fixed.
+    // Only shown when it's needed: nothing was detected, or "Edit" was clicked. Never taken away
+    // from someone who's typing in it.
     function titleView() {
-        if (!S.rec || (S.titleSaved && !S.titleAuto) || S.topics.length) return ""
-        const can = S.title.trim().length > 0 && !S.titleSaving
+        const offer = S.titleAsk && !S.titleSaved && !S.titleDone
+        if (!S.rec || !(offer || S.titleEditing || S.titleDraft.trim())) return ""
+        const can = S.titleDraft.trim().length > 0 && !S.titleSaving
+        const hint = S.titleEditing && S.titleAuto ? "Detected from your browser." : "Helps name concepts the way a course would."
         return `<div class="card pad">
-            <div class="eyebrow">Video title · optional</div>
+            <div class="meta">
+                <div class="eyebrow">Video title · optional</div>
+                <button type="button" class="link-btn" data-action="closeTitle" aria-label="Close" title="Close" ${S.titleSaving ? "disabled" : ""}>${ICON.x(12)}</button>
+            </div>
             <div class="title-row">
-                <input id="title-input" type="text" maxlength="300" placeholder="Paste the lecture or video title" value="${esc(S.title)}" ${S.titleSaving ? "disabled" : ""}>
+                <input id="title-input" type="text" maxlength="300" placeholder="Paste the lecture or video title" value="${esc(S.titleDraft)}" ${S.titleSaving ? "disabled" : ""}>
                 <button type="button" class="btn btn-white btn-sm" id="title-save" data-action="saveTitle" ${can ? "" : "disabled"}>${S.titleSaving ? "Saving…" : "Save"}</button>
             </div>
-            <div class="hint ${S.titleError ? "warn" : ""}">${esc(S.titleError || (S.titleAuto ? "Detected from your browser · edit if it's wrong." : "Helps name concepts the way a course would."))}</div>
+            <div class="hint ${S.titleError ? "warn" : ""}">${esc(S.titleError || hint)}</div>
         </div>`
     }
 
@@ -423,6 +458,26 @@
         </div></div>`
     }
 
+    // "Quiz me now!" (#92) and stop share a row to keep the panel short. No quiz button during a
+    // countdown, which has its own "Start now". Stop is secondary (white) so it doesn't compete
+    // with the quiz, and is here because the wing's pause button is small and far up. It hides
+    // while a requested quiz is being made (the wing's button still stops)
+    const askLeft = () => Math.ceil((S.askFrom - performance.now()) / 1000)   // seconds; 0 or less: unlocked
+
+    function listeningButtons() {
+        const stop = `<button type="button" class="btn btn-white btn-lg" data-action="toggleRec" ${S.busy ? "disabled" : ""}>${ICON.stop}Stop listening</button>`
+        if (S.soon) return stop
+        const left = askLeft()
+        const note = left > 0 ? askNotes.too_early(left) : S.askNote || "Quizzes also start on their own as topics wrap up."
+        return `<div class="stack-8">
+            <div class="btn-row">
+                <button type="button" class="btn btn-blue btn-lg" data-action="quizMe" ${S.asking || S.busy || left > 0 ? "disabled" : ""}>${S.asking ? "Making your quiz…" : "Quiz me now!"}</button>
+                ${S.asking ? "" : stop}
+            </div>
+            <div class="center-note" id="ask-note">${note}</div>
+        </div>`
+    }
+
     function sessionView() {
         if (!S.rec && !S.topics.length) {
             return `<div class="body"><div class="stack-12">
@@ -439,21 +494,23 @@
             : { eyebrow: "Session ended", title: S.titleSaved ? S.title : plural(S.topics.length, "quiz", "quizzes") }
         const note = S.rec && !S.topics.length ? `<div class="copy">The first quiz comes after a few minutes.</div>` : ""
 
+        // while a quiz is being made, the "Making quiz" card takes this spot
+        const making = S.rec && (S.asking || S.status === "making")
+        const edit = S.rec && S.titleSaved && !S.titleEditing ? `<button type="button" class="link-btn" data-action="editTitle">Edit</button>` : ""
+        const now = making ? "" : `<div class="stack-4"><div class="meta"><div class="eyebrow">${heading.eyebrow}</div>${edit}</div><div class="title">${esc(heading.title)}</div>${note}</div>`
+
         const rows = S.topics.map((t) =>
             `<div class="row"><span class="time">${esc(t.time)}</span><span class="name">${esc(t.name)}</span><span class="hint">${esc(t.score || "In progress")}</span></div>`
         ).join("")
         const topics = S.topics.length ? `<div class="card"><div class="eyebrow">Topics this session</div>${rows}</div>` : ""
 
-        // start and stop share the bottom spot; stop is secondary (white) so it doesn't compete
-        // with the quiz, and is here because the wing's pause button is small and far up
         const cta = S.rec
-            ? `<div class="center-note">Questions appear here as topics wrap up.</div>
-               <button type="button" class="btn btn-white btn-lg" data-action="toggleRec" ${S.busy ? "disabled" : ""}>${ICON.stop}Stop listening</button>`
+            ? listeningButtons()
             : `<button type="button" class="btn btn-blue btn-lg" data-action="toggleRec" ${S.busy ? "disabled" : ""}>${ICON.mic}Start a new session</button>`
 
         return `<div class="body">
             ${soonView()}${statusView()}
-            <div class="stack-4"><div class="eyebrow">${heading.eyebrow}</div><div class="title">${esc(heading.title)}</div>${note}</div>
+            ${now}
             ${titleView()}${topics}${cta}${errorView()}
         </div>`
     }
@@ -658,7 +715,7 @@
         // snoozed, and open the panel for the title box
         cancelCountdown()
         clearInterval(titleTimer)
-        set(Object.assign(modePatch("expanded"), { busy: true, error: "", status: null, topics: [], title: "", titleSaved: false, titleAuto: false, titleError: "" }))
+        set(Object.assign(modePatch("expanded"), { busy: true, error: "", status: null, asking: false, askNote: "", askFrom: 0, topics: [], title: "", titleDraft: "", titleAsk: false, titleEditing: false, titleDone: false, titleSaved: false, titleAuto: false, titleError: "" }))
         if (DEMO) {
             sessionStart = Date.now()
             set({ busy: false, rec: true })
@@ -670,6 +727,7 @@
             sessionStart = Date.now()
             log("Recording started")
             set({ busy: false, rec: true })
+            lockAsking(ASK_LOCK_MS)
             watchTitle(currentSessionId())
             watchStatus()
         } else {
@@ -686,24 +744,30 @@
         clearInterval(statusTimer)
         quizClosedAt = 0
         statusTimer = setInterval(() => {
-            if (inQuiz() || S.soon) quizClosedAt = performance.now()
+            if (inQuiz() || S.soon || S.asking) quizClosedAt = performance.now()
             const status = captureStatus(quizClosedAt)
             if (status === S.status) return
             log(`status: ${status || "listening"}`)
-            set({ status })
+            // the first quiz decides the course, so a title helps much less from here on
+            set(status === "making" ? { status, titleDone: true } : { status })
         }, STATUS_MS)
     }
 
     async function stopListening() {
+        // before stop(): resuming needs to hear whether it's playing again already
+        if (S.asking && !DEMO) quiz.onQuizDone()
         set({ busy: true })
         clearTimers()
         clearInterval(titleTimer)
+        clearTimeout(titleAskTimer)
         clearInterval(statusTimer)
+        clearTimeout(askTimer)
+        clearInterval(lockTimer)
         if (!DEMO) {
             await stop()   // renderer.js: flushes the last audio and ends the session
             log("Recording stopped")
         }
-        set({ busy: false, rec: false, status: null })
+        set({ busy: false, rec: false, status: null, asking: false, askNote: "" })
     }
 
     function toggleRec() {
@@ -718,8 +782,10 @@
     function announceQuiz(topic, questions, snoozes = 0) {
         quiz.open = true   // quiz.js stops polling: this quiz is taken
         clearInterval(countdownTimer)
+        clearTimeout(askTimer)
         const from = S.mode
         set({
+            asking: false, askNote: "", titleDone: true,
             soon: { topic, questions, left: COUNTDOWN_S, start: Date.now(), from, snoozes },
             mode: from === "hidden" ? "island" : from,
         })
@@ -748,17 +814,81 @@
         const { topic, questions, from, snoozes } = S.soon
         set({ soon: null, mode: from === "hidden" && S.mode === "island" ? "hidden" : S.mode })
         log(`quiz snoozed for ${SNOOZE_MS / 1000} s`)
-        snoozeTimer = setTimeout(() => {
-            snoozeTimer = null
-            announceQuiz(topic, questions, snoozes + 1)
-        }, SNOOZE_MS)
+        if (!DEMO) quiz.onQuizDone()   // "Quiz me now!" had paused the video
+        snoozed = { topic, questions, snoozes }
+        snoozeTimer = setTimeout(unsnooze, SNOOZE_MS)
+    }
+
+    function unsnooze() {
+        clearTimeout(snoozeTimer)
+        snoozeTimer = null
+        announceQuiz(snoozed.topic, snoozed.questions, snoozed.snoozes + 1)
+    }
+
+    // gray out "Quiz me now!" for ms, counting down under it
+    function lockAsking(ms) {
+        clearInterval(lockTimer)
+        set({ asking: false, askNote: "", askFrom: performance.now() + ms })
+        lockTimer = setInterval(() => {
+            const left = askLeft()
+            if (left > 0) {
+                // only the text: re-rendering every second would disturb whatever is being typed
+                const note = document.getElementById("ask-note")
+                if (note) note.textContent = askNotes.too_early(left)
+                return
+            }
+            clearInterval(lockTimer)
+            set({ askFrom: 0 })
+        }, 1000)
+    }
+
+    // the quiz that was asked for isn't coming: say why, and let the video play on
+    function noQuiz(reason) {
+        clearTimeout(askTimer)
+        set({ asking: false, askNote: askNotes[reason] || "" })
+        quiz.onQuizDone()
+    }
+
+    // "Quiz me now!": the quiz arrives like any other, through quiz.onPending and its countdown
+    async function quizMe() {
+        if (S.asking || S.soon || !S.rec || askLeft() > 0) return
+        if (snoozeTimer) {   // there's already one waiting behind "Later"
+            if (!DEMO) quiz.onQuizShown()
+            return unsnooze()
+        }
+        clearTimeout(askTimer)
+        set({ asking: true, askNote: "" })
+        if (DEMO) return later(3000, () => announceQuiz(DEMO_QUIZ.topic, DEMO_QUIZ.questions))
+        const sessionId = currentSessionId()
+        let reply
+        try {
+            reply = await requestQuiz()   // quiz.js
+        } catch (err) {
+            log(err.message)
+            reply = { status: "error" }
+        }
+        if (!S.rec || S.busy || currentSessionId() !== sessionId) return   // stopped meanwhile
+        log(`quiz requested: ${reply.status}`)
+        if (reply.status === "started" || reply.status === "in_progress") {
+            if (!S.asking) return   // it arrived already
+            set({ titleDone: true })
+            quiz.onQuizShown()      // media.js pauses the video now, not when the quiz opens
+            askTimer = setTimeout(() => noQuiz("failed"), ASK_GIVE_UP_MS)
+            return
+        }
+        // the server has less audio than we thought (slow uploads): lock again for what's missing
+        if (reply.status === "too_early") lockAsking(reply.seconds_left * 1000)
+        else set({ asking: false, askNote: askNotes[reply.status] })
     }
 
     // drop a countdown or a snoozed quiz without opening it (a new session is starting)
     function cancelCountdown() {
         clearInterval(countdownTimer)
         clearTimeout(snoozeTimer)
-        if (S.soon || snoozeTimer) quiz.open = false
+        if (S.soon || snoozeTimer) {
+            quiz.open = false
+            if (!DEMO) quiz.onQuizDone()   // the video may be paused for it already
+        }
         snoozeTimer = null
         if (S.soon) S = Object.assign({}, S, { soon: null })
     }
@@ -828,18 +958,28 @@
     }
 
     async function saveTitle() {
-        const title = S.title.trim()
+        const title = S.titleDraft.trim()
         const sessionId = DEMO ? "demo" : currentSessionId()
         if (!title || S.titleSaving || !sessionId) return
         set({ titleSaving: true, titleError: "" })
         try {
             if (!DEMO) await saveSessionTitle(sessionId, title)
             log(`title saved: ${title}`)
-            set({ titleSaving: false, titleSaved: true, titleAuto: false, title })
+            set({ titleSaving: false, titleSaved: true, titleAuto: false, titleEditing: false, titleDraft: "", title })
         } catch (err) {
             log(err.message)
             set({ titleSaving: false, titleError: "Couldn't save the title. Try again." })
         }
+    }
+
+    function editTitle() {
+        set({ titleEditing: true, titleDraft: S.title, titleError: "" })
+        document.getElementById("title-input").select()
+    }
+
+    // the box's ✕: drop what was typed, and don't offer the box again (Edit still opens it)
+    function closeTitle() {
+        set({ titleEditing: false, titleDraft: "", titleDone: true, titleError: "" })
     }
 
     // Fill in the title from the browser (native/videotitle via main.js), so concepts get named
@@ -848,6 +988,7 @@
     // often starts before the video does, so keep looking every TITLE_POLL_MS for a better match.
     // The first quiz can't come before the cooldown (TITLE_GIVE_UP_MS): by then, settle for the guess.
     const TITLE_POLL_MS = 10000
+    const TITLE_ASK_MS = 20000        // no title by then: offer the box
     const TITLE_GIVE_UP_MS = 120000   // the server's gate_cooldown_s
     const TITLE_SOURCES = {
         sound: "the window playing sound",
@@ -857,6 +998,10 @@
 
     function watchTitle(sessionId) {
         clearInterval(titleTimer)
+        clearTimeout(titleAskTimer)
+        titleAskTimer = setTimeout(() => {
+            if (S.rec && !S.titleSaved) set({ titleAsk: true })
+        }, TITLE_ASK_MS)
         const started = Date.now()
         let lastSeen = null   // log what the checks find only when it changes, not every 10 s
         log("watching for the video title")
@@ -883,16 +1028,18 @@
 
     async function useDetectedTitle(sessionId, title) {
         // never replace what the user typed, saved or not
-        if (S.title.trim() || S.titleSaved || S.titleSaving) return
+        if (S.titleDraft.trim() || S.titleSaved || S.titleSaving) return
         try {
             await saveSessionTitle(sessionId, title)
         } catch (err) {
             log(`detected title not saved: ${err.message}`)
             return
         }
-        if (currentSessionId() !== sessionId || S.title.trim()) return   // stopped, or typed meanwhile
+        if (currentSessionId() !== sessionId || S.titleSaved || S.titleSaving || S.titleDraft.trim()) return   // stopped, or typed meanwhile
         log(`title detected: ${title}`)
-        set({ title, titleSaved: true, titleAuto: true })
+        // the cursor is in the box already: leave it open, with what was found
+        const typing = document.activeElement?.id === "title-input"
+        set({ title, titleSaved: true, titleAuto: true, titleEditing: typing, titleDraft: typing ? title : "" })
     }
 
     // Cmd+Shift+K (from main.js): open the panel, or close it back to where it was opened from
@@ -907,6 +1054,8 @@
         collapse: closePanel,
         toggleRec,
         saveTitle,
+        editTitle,
+        closeTitle,
         submitCode,
         openSettings: () => { if (!DEMO) window.api.openRecordingSettings() },
         pick: (el) => {
@@ -918,6 +1067,7 @@
         next,
         finish,
         quizNow,
+        quizMe,
         snooze,
     }
 
@@ -935,9 +1085,9 @@
             const btn = document.getElementById("check-btn")
             if (btn) btn.disabled = !S.text.trim() || S.grading
         } else if (e.target.id === "title-input") {
-            S.title = e.target.value
+            S.titleDraft = e.target.value
             const btn = document.getElementById("title-save")
-            if (btn) btn.disabled = !S.title.trim() || S.titleSaving
+            if (btn) btn.disabled = !S.titleDraft.trim() || S.titleSaving
         } else if (e.target.id === "code-input") {
             S.code = e.target.value
             const btn = document.getElementById("code-save")
@@ -984,9 +1134,13 @@
 
     if (!DEMO) {
         quiz.onPending = (pending) => announceQuiz(pending.topic, pending.questions)
+        quiz.onNoQuestions = noQuiz
         capture.onEnded = () => {
             clearInterval(statusTimer)
-            set({ rec: false, busy: false, status: null, error: "Listening stopped: the audio capture ended." })
+            clearTimeout(askTimer)
+            clearInterval(lockTimer)
+            if (S.asking) quiz.onQuizDone()
+            set({ rec: false, busy: false, status: null, asking: false, askNote: "", error: "Listening stopped: the audio capture ended." })
         }
         auth.onSignedOut = () => {
             if (S.signedOut) return   // every failed upload lands here: show the screen once

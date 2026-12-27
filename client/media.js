@@ -1,4 +1,5 @@
-// #20: pause the video while a question card is open, resume it when the card closes.
+// #20: pause the video while a question card is open, resume it when the card closes. A quiz asked
+// for with "Quiz me now!" (#92) pauses it earlier, on the click.
 //
 // native/mediakey presses the system ⏯ key, which is a toggle, so two rules keep it safe:
 //   - only pause if audio is actually playing (isAudible, from renderer.js)
@@ -9,11 +10,15 @@ const PAUSE_CHECK_MS = 2000   // > AUDIBLE_WINDOW_MS, so pre-pause audio has age
 
 const media = {
     pausedByUs: false,
+    pausedAt: 0,
     pausing: Promise.resolve(),   // the in-flight pause, so a resume never overtakes it
 }
 
 async function pauseForQuiz() {
-    if (media.pausedByUs) return   // still paused from the quiz before this one
+    // still paused, from the click or the quiz before this one. Sound just after pausing is left
+    // over from before it; later than that, the user pressed play again
+    const settling = performance.now() - media.pausedAt < PAUSE_CHECK_MS
+    if (media.pausedByUs && (settling || !isAudible())) return
     if (!isAudible()) {
         window.api.log("quiz shown: nothing playing, not pausing")
         return
@@ -24,6 +29,7 @@ async function pauseForQuiz() {
         return
     }
     media.pausedByUs = true
+    media.pausedAt = performance.now()
     window.api.log("quiz shown: paused media")
 
     // diagnostic only: if audio didn't stop, the key probably went to another "Now Playing" app

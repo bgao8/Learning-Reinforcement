@@ -217,3 +217,17 @@ def test_no_course_section_until_decided():
 
 def test_prompt_keeps_a_decided_course():
     assert "If COURSE is given, the course is already decided" in PROMPT
+
+
+# --- ALREADY ASKED (#92) ---
+
+async def test_already_asked_goes_right_before_the_transcript():
+    fake, client = make([answer(q())])
+    await generate_questions(client, SPAN, "glycolysis", [GLYCOLYSIS], asked=["newest?", "older?"])
+    assert fake.requests[0].messages[0].content.endswith(
+        "ALREADY ASKED\n- newest?\n- older?\n\nTRANSCRIPT\nso glycolysis splits glucose"
+    )
+
+
+def test_no_already_asked_section_when_empty():
+    assert "ALREADY ASKED" not in build_message(SPAN, "glycolysis")

@@ -56,6 +56,11 @@ class LiveSession:
         self.making = 0        # quizzes being generated right now
 
     @property
+    def audio_s(self) -> float:
+        """Seconds of audio received since the recording started, silence included."""
+        return self._windower.buf_end()
+
+    @property
     def status(self) -> str | None:
         """What the app should tell the user, most serious first, or None if all is well."""
         # one lost quiz is worth telling: the next try can be minutes away

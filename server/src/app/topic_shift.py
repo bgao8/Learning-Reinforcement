@@ -88,6 +88,7 @@ async def run_checkpoint(live: LiveSession, client: ModelClient) -> QuizTrigger 
     if not previous or not recent:
         return None  # a silent minute: nothing to compare
 
+    last_quiz = live.gate.last_quiz
     try:
         result = await detect_shift(client, previous, recent, live.topic_so_far)
     except ModelError as e:
@@ -95,6 +96,9 @@ async def run_checkpoint(live: LiveSession, client: ModelClient) -> QuizTrigger 
         live.shift_failures += 1
         return None
     live.shift_failures = 0
+
+    if live.gate.last_quiz != last_quiz:
+        return None  # a quiz was requested (#92) while we waited: don't add another
 
     log.info(
         "topic check at %.0fs [so far: %r]: %r -> %r = %s (%s)",

@@ -1,4 +1,5 @@
 """Runs against the local Postgres. Every test is rolled back, so no rows are left behind."""
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -447,9 +448,11 @@ async def test_questions_task_reports_making_then_trouble_until_a_quiz_works(db,
     real = sessions_api.generate_questions
     monkeypatch.setattr(sessions_api, "generate_questions", generate)
 
+    live.making = 1   # start_quiz does this
     await questions_task(llm(), recording.session_id, make_quiz(db, recording.session_id).quiz_id, TRIGGER)
     assert (seen, live.status) == (["making"], "quiz_trouble")
 
+    live.making = 1   # start_quiz does this
     await questions_task(llm(answer(question())), recording.session_id, make_quiz(db, recording.session_id).quiz_id, TRIGGER)
     assert (live.status, live.making) == (None, 0)
 
@@ -579,6 +582,23 @@ async def test_questions_task_sends_the_session_title_first(db, recording, use_t
 
 
 # --- the session's course: decided by the first ready quiz, then sent to every later one ---
+
+@pytest.mark.anyio
+async def test_questions_task_sends_what_this_session_already_asked(db, recording, use_test_db):
+    add_chunks(db, recording.session_id, SPAN_CHUNKS)
+    elsewhere = Session(user_id=recording.user_id)
+    db.add(elsewhere)
+    db.flush()
+    for sid, prompt, day in ((recording.session_id, "older?", 1), (recording.session_id, "newer?", 2), (elsewhere.session_id, "other lecture?", 3)):
+        db.add(Question(session_id=sid, prompt=prompt, created_at=datetime(2026, 12, day, tzinfo=UTC)))
+    db.flush()
+
+    client = llm(answer(question()))
+    await questions_task(client, recording.session_id, make_quiz(db, recording.session_id).quiz_id, TRIGGER)
+
+    content = client.provider.requests[0].messages[0].content
+    assert "ALREADY ASKED\n- newer?\n- older?\n\nTRANSCRIPT" in content
+
 
 def course_of(db, session_id):
     return db.scalar(select(Session.course).where(Session.session_id == session_id))

@@ -20,7 +20,7 @@ class AudioWindower:
         self._buf_start = 0.0
         self._next_own = 0.0
 
-    def _buf_end(self) -> float:
+    def buf_end(self) -> float:
         """Lecture time at the end of the buffer."""
         return self._buf_start + len(self._buf) / SAMPLE_RATE
 
@@ -32,7 +32,7 @@ class AudioWindower:
         self._buf = np.concatenate([self._buf, chunk])
         windows = []
 
-        while self._buf_end() >= self._next_own + self._step + self._margin:
+        while self.buf_end() >= self._next_own + self._step + self._margin:
             start = max(0, self._next_own - self._margin)
             end = self._next_own + self._step + self._margin
 
@@ -47,10 +47,10 @@ class AudioWindower:
         return windows
 
     def flush(self) -> Window | None:
-        if self._buf_end() <= self._next_own:
+        if self.buf_end() <= self._next_own:
             return None
 
-        return Window(self._buf_start, self._next_own, self._buf_end(), self._buf)
+        return Window(self._buf_start, self._next_own, self.buf_end(), self._buf)
 
 
 def owned_words(window: Window, words: list[Word]):
