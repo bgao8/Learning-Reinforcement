@@ -40,7 +40,9 @@ class Settings(BaseSettings):
     gate_check_every_s: float = 30.0    # at most one topic-shift model call per this many seconds
     gate_force_s: float = 360.0         # force a "length" quiz if none happened for this long
 
-    on_demand_min_s: float = 60.0       # audio needed before "Quiz me now!" works
+    # "Quiz me now!" (#92)
+    on_demand_min_s: float = 60.0       # audio needed since the recording started
+    on_demand_reach_s: float = 150.0    # cover at least this much, even right after another quiz
 
     @property
     def sqlalchemy_url(self) -> str:

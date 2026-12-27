@@ -46,7 +46,7 @@ def load_span(db: DbSession, session_id: UUID, start: float, end: float) -> Span
     )
     return span
 
-PROMPT = (Path(__file__).parent.parent / "prompts" / "questions_v5.txt").read_text()
+PROMPT = (Path(__file__).parent.parent / "prompts" / "questions_v8.txt").read_text()
 
 QUESTIONS_SCHEMA = {
     "type": "object",
@@ -95,9 +95,9 @@ class GeneratedQuiz:
 
 def build_message(
     span: Span, topic: str | None, known_concepts: Sequence[KnownConcept] = (), lecture_topics: Sequence[str] = (),
-    title: str | None = None, course: str | None = None,
+    title: str | None = None, course: str | None = None, asked: Sequence[str] = (),
 ) -> str:
-    """LECTURE TITLE, COURSE, LECTURE SO FAR, TOPIC, KNOWN CONCEPTS and TRANSCRIPT; all but TRANSCRIPT only when non-empty.
+    """LECTURE TITLE, COURSE, LECTURE SO FAR, TOPIC, KNOWN CONCEPTS, ALREADY ASKED and TRANSCRIPT; all but TRANSCRIPT only when non-empty.
 
     Each known concept is sent with its mastery tier, "- glycolysis (weak)", which the prompt's adapt rules act on.
 
@@ -115,6 +115,8 @@ def build_message(
         sections.append(f"TOPIC\n{topic}")
     if known_concepts:
         sections.append("KNOWN CONCEPTS\n" + "\n".join(f"- {c.name} ({mastery_tier(c.elo)})" for c in known_concepts))
+    if asked:
+        sections.append("ALREADY ASKED\n" + "\n".join(f"- {q}" for q in asked))
     sections.append(f"TRANSCRIPT\n{span.text}")
     return "\n\n".join(sections)
 
@@ -122,9 +124,9 @@ def build_message(
 async def generate_questions(
     client: ModelClient, span: Span, topic: str | None,
     known_concepts: Sequence[KnownConcept] = (), lecture_topics: Sequence[str] = (),
-    title: str | None = None, course: str | None = None,
+    title: str | None = None, course: str | None = None, asked: Sequence[str] = (),
 ) -> GeneratedQuiz:
-    text = build_message(span, topic, known_concepts, lecture_topics, title, course)
+    text = build_message(span, topic, known_concepts, lecture_topics, title, course, asked)
     response = await client.generate(system=PROMPT, messages=[Message(role="user", content=text)], schema=QUESTIONS_SCHEMA)
 
     questions = []
@@ -213,6 +215,16 @@ def lecture_topics(db: DbSession, session_id: UUID, exclude_quiz_id: UUID | None
     if exclude_quiz_id is not None:
         query = query.where(Quiz.quiz_id != exclude_quiz_id)
     return list(dict.fromkeys(db.scalars(query).all()))
+
+
+def asked_questions(db: DbSession, session_id: UUID, limit: int = 15) -> list[str]:
+    """Questions this session already asked, newest first, so new ones can differ (#92)."""
+    return list(db.scalars(
+        select(Question.prompt)
+        .where(Question.session_id == session_id)
+        .order_by(Question.created_at.desc(), Question.prompt)
+        .limit(limit)
+    ))
 
 
 def concept_key(name: str) -> str:

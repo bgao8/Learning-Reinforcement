@@ -59,7 +59,7 @@ CREATE TABLE quizzes (
     quiz_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     session_id     UUID NOT NULL REFERENCES sessions(session_id),
     triggered_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    trigger_reason TEXT,                  -- 'topic_shift' | 'length'
+    trigger_reason TEXT,                  -- 'topic_shift' | 'length' | 'on_demand'
     span_start_ts  DOUBLE PRECISION,      -- seconds into the recording
     span_end_ts    DOUBLE PRECISION,
     topic          TEXT,

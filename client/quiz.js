@@ -3,6 +3,7 @@
 // onQuizShown / onQuizDone to pause and resume the video (#20). Uses apiFetch from renderer.js.
 
 const POLL_MS = 5000
+const REQUESTED_POLL_MS = 2000   // faster while the user is waiting for a quiz they asked for
 const TAIL_MS = 30000   // keep polling this long after recording stops: questions land ~7 s after a trigger
 
 const quiz = {
@@ -11,6 +12,8 @@ const quiz = {
     stopAt: null,          // set when recording stops; polling ends at this time
     open: false,           // a quiz is on screen (set by app.js); no polling until it closes
     status: null,          // the server's side of the recording: "quiz_trouble" | "missing_audio" | "making" | null
+    requested: null,       // quiz_id of a "Quiz me now!" quiz (#92) that hasn't arrived yet
+    onNoQuestions: () => {},   // app.js: the requested quiz ended "empty" (nothing to ask) or "failed"
     onPending: () => {},   // app.js: a quiz with unanswered questions is ready
     // #20 hooks, set by media.js: pause the video when a quiz opens, resume when it closes
     onQuizShown: () => {},
@@ -22,6 +25,7 @@ function startQuizPolling(sessionId) {
     quiz.sessionId = sessionId
     quiz.stopAt = null
     quiz.status = null
+    quiz.requested = null
     quiz.timer = setInterval(pollPending, POLL_MS)
 }
 
@@ -47,9 +51,39 @@ async function pollPending() {
         const pending = await res.json()
         // questions are here, so nothing is being made; polling now rests until the quiz closes
         quiz.status = pending.questions.length > 0 ? null : pending.status || null
-        if (pending.questions.length > 0 && !quiz.open) quiz.onPending(pending)
+        if (quiz.open) return   // opened while this was on its way
+        const last = pending.last_quiz
+        if (pending.questions.length > 0) {
+            quiz.requested = null
+            quiz.onPending(pending)
+        } else if (quiz.requested && last && last.quiz_id === quiz.requested && last.status) {
+            quiz.requested = null
+            quiz.onNoQuestions(last.status)
+        }
     } catch (err) {
         window.api.log(err.message)
+    }
+}
+
+// "Quiz me now!" (#92). Resolves the server's reply: { status, quiz_id, seconds_left }. When a quiz
+// is on its way, it arrives through quiz.onPending, or quiz.onNoQuestions if there was nothing to ask.
+async function requestQuiz() {
+    const sessionId = quiz.sessionId
+    const res = await apiFetch(`/sessions/${sessionId}/quiz`, { method: "POST" })
+    if (!res.ok) throw new Error(`quiz request failed: ${res.status}`)
+    const reply = await res.json()
+    if (reply.quiz_id && sessionId === quiz.sessionId) {
+        quiz.requested = reply.quiz_id
+        if (!quiz.status) quiz.status = "making"
+        pollRequested(reply.quiz_id)
+    }
+    return reply
+}
+
+async function pollRequested(quizId) {
+    while (quiz.requested === quizId && quiz.timer) {
+        await pollPending()
+        await new Promise((resolve) => setTimeout(resolve, REQUESTED_POLL_MS))
     }
 }
 

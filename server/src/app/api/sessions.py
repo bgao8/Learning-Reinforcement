@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session as DbSession
 
 from app.db.models import Attempt, Question, Quiz, Session, User, TranscriptChunk
 from app.jobs.questions import (
-    GeneratedQuiz, generate_questions, keep_grounded, known_concepts, lecture_topics, load_span, save_questions, save_course
+    GeneratedQuiz, asked_questions, generate_questions, keep_grounded, known_concepts, lecture_topics, load_span, save_questions, save_course
 )
 from app.db.session import SessionLocal, get_db
 from app.api.deps import get_current_user, get_shift_client, get_smart_client, get_owned_session
@@ -63,12 +63,21 @@ class PendingQuestion(BaseModel):
     options: list[str] | None
 
 
+class LastQuiz(BaseModel):
+    # the session's newest quiz and how writing it ended (Quiz.status; None while it's being
+    # written), so the app can tell "no questions" from "not yet"
+    model_config = ConfigDict(from_attributes=True)
+    quiz_id: UUID
+    status: Literal["ready", "empty", "failed"] | None
+
+
 class PendingQuiz(BaseModel):
     quiz_id: UUID | None
     topic: str | None
     questions: list[PendingQuestion]
     # how the recording is going on the server's side (LiveSession.status); None once it has ended
     status: Literal["quiz_trouble", "missing_audio", "making"] | None = None
+    last_quiz: LastQuiz | None = None
 
 
 @cache
@@ -123,27 +132,38 @@ async def end_session(session: Session = Depends(get_owned_session), db: DbSessi
 
     return session
 
+def unanswered(session_id: UUID, user_id: UUID):
+    """Query: this session's questions the user hasn't answered."""
+    answered = select(Attempt.question_id).where(Attempt.user_id == user_id)
+    return select(Question).where(Question.session_id == session_id, Question.question_id.not_in(answered))
+
+
 @router.get("/{session_id}/questions/pending", response_model=PendingQuiz)
 def pending_questions(session: Session = Depends(get_owned_session), db: DbSession = Depends(get_db), user: User = Depends(get_current_user)):
     """The oldest quiz in this session that still has questions the user hasn't answered, with only those questions."""
-    answered = select(Attempt.question_id).where(Attempt.user_id == user.user_id)
+    # read first: if a quiz finishes in between, its questions still show up below
+    last_quiz = db.scalar(
+        select(Quiz).where(Quiz.session_id == session.session_id).order_by(Quiz.triggered_at.desc()).limit(1)
+    )
+    last = LastQuiz.model_validate(last_quiz) if last_quiz is not None else None
     rows = db.execute(
-        select(Question, Quiz.topic)
+        unanswered(session.session_id, user.user_id)
+        .add_columns(Quiz.topic)
         .join(Quiz, Question.quiz_id == Quiz.quiz_id)
-        .where(Quiz.session_id == session.session_id, Question.question_id.not_in(answered))
         .order_by(Quiz.triggered_at, Question.created_at, Question.prompt)
     ).all()
 
     live = live_sessions.get(session.session_id)
     status = live.status if live is not None else None
     if not rows:
-        return PendingQuiz(quiz_id=None, topic=None, questions=[], status=status)
+        return PendingQuiz(quiz_id=None, topic=None, questions=[], status=status, last_quiz=last)
     first_quiz = rows[0].Question.quiz_id
     return PendingQuiz(
         quiz_id=first_quiz,
         topic=rows[0].topic,
         questions=[PendingQuestion.model_validate(r.Question) for r in rows if r.Question.quiz_id == first_quiz],
         status=status,
+        last_quiz=last,
     )
 
 
@@ -168,6 +188,27 @@ async def upload_chunk(seq: int, request: Request, session: Session = Depends(ge
     if not live.checking:
         live.checking = True
         _spawn(checkpoint_task(live, shift_client, smart_client, session.session_id))
+
+
+def start_quiz(session_id: UUID, trigger: QuizTrigger, smart_client: ModelClient) -> UUID:
+    """Save a quiz row and start writing its questions in the background."""
+    with SessionLocal() as db:
+        quiz = Quiz(
+            session_id=session_id,
+            trigger_reason=trigger.reason,
+            span_start_ts=trigger.span_start,
+            span_end_ts=trigger.span_end,
+            topic=trigger.topic,
+        )
+        db.add(quiz)
+        db.commit()
+        quiz_id = quiz.quiz_id
+    log.info("quiz triggered for %s: %s", session_id, trigger.reason)
+    live = live_sessions.get(session_id)
+    if live is not None:
+        live.making += 1   # counted here, not in the task, which starts a moment later
+    _spawn(questions_task(smart_client, session_id, quiz_id, trigger))
+    return quiz_id
 
 
 async def checkpoint_task(live: LiveSession, client: ModelClient, smart_client: ModelClient, session_id: UUID) -> None:
@@ -207,6 +248,7 @@ async def questions_task(client: ModelClient, session_id: UUID, quiz_id: UUID, t
             span = load_span(db, session_id, trigger.span_start, trigger.span_end)
             known = known_concepts(db, session_id)
             earlier = lecture_topics(db, session_id, exclude_quiz_id=quiz_id)
+            asked = asked_questions(db, session_id)
             title, course = db.execute(
                 select(Session.title, Session.course).where(Session.session_id == session_id)
             ).one()
@@ -217,7 +259,7 @@ async def questions_task(client: ModelClient, session_id: UUID, quiz_id: UUID, t
 
         # no DB session held during the LLM call
         started = time.perf_counter()
-        generated = await generate_questions(client, span, trigger.topic, known, earlier, title, course)
+        generated = await generate_questions(client, span, trigger.topic, known, earlier, title, course, asked)
         elapsed = time.perf_counter() - started
 
         kept = keep_grounded(generated.questions, span.text)
@@ -253,23 +295,3 @@ def save_pieces(db: DbSession, session_id: UUID, pieces: list[TranscriptPiece]) 
         db.add(TranscriptChunk(session_id=session_id, seq=p.seq, text_=p.text, start_ts=p.start, end_ts=p.end))
 
     db.commit()
-
-def start_quiz(session_id: UUID, trigger: QuizTrigger, smart_client: ModelClient) -> UUID:
-    """Save a quiz row and start writing its questions in the background."""
-    with SessionLocal() as db:
-        quiz = Quiz(
-            session_id=session_id,
-            trigger_reason=trigger.reason,
-            span_start_ts=trigger.span_start,
-            span_end_ts=trigger.span_end,
-            topic=trigger.topic,
-        )
-        db.add(quiz)
-        db.commit()
-        quiz_id = quiz.quiz_id
-    log.info("quiz triggered for %s: %s", session_id, trigger.reason)
-    live = live_sessions.get(session_id)
-    if live is not None:
-        live.making += 1
-    _spawn(questions_task(smart_client, session_id, quiz_id, trigger))
-    return quiz_id

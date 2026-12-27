@@ -14,7 +14,7 @@
 // runs on built-in data, so every screen can be designed and screenshotted without the audio
 // pipeline or the server. Presets: hidden, idle, empty, listening, title, title-auto, session, stopped,
 // ended, access, offline-start, starting, no-sound, unheard, paused, offline, lost,
-// quiz-trouble, missing-audio, making, signin,
+// quiz-trouble, missing-audio, making, asking, too-early, nothing-new, signin,
 // waiting, question, answered, short, graded, done, countdown (collapsed) and countdown-panel
 // (open). Add &nonotch=1 for the floating capsule used on screens without a notch.
 //
@@ -106,6 +106,8 @@
         rec: false,
         busy: false,          // starting or stopping: the record buttons are disabled
         error: "",
+        asking: false,        // "Quiz me now!" was clicked and its quiz hasn't arrived yet (#92)
+        askNote: "",          // why there's no quiz: too early, nothing to ask...
         status: null,         // a key of STATUS: what's wrong with listening, if anything
         signedOut: false,     // no working access code: the code screen replaces the session view (#78)
         code: "",             // the access code being typed
@@ -149,6 +151,17 @@
         making: { bar: "Making quiz", text: "Writing questions about what you just heard.", calm: true, wave: true },
         paused: { bar: "Paused", text: "Play your video to continue.", calm: true },
     }
+    // under the "Quiz me now!" button, when a click doesn't lead to a quiz
+    const askNotes = {
+        too_early: (s) => `Keep listening: about ${s} more second${s === 1 ? "" : "s"} until there's enough for a quiz.`,
+        no_speech: "Frizz hasn't heard anyone talking yet, so there's nothing to ask about.",
+        empty: "Nothing new to ask about yet. Keep listening, then try again.",
+        failed: "Couldn't make that quiz. Try again.",
+        error: "Couldn't ask for a quiz. Try again.",
+    }
+
+    const ASK_GIVE_UP_MS = 100000   // past the server's 90 s limit: never leave the video paused for good
+
     const STATUS_MS = 1000      // how often to check
 
     const COUNTDOWN_S = 5       // "Quiz in 5, 4, 3, 2, 1", then the quiz opens and the video pauses
@@ -208,6 +221,9 @@
         "quiz-trouble": () => ({ mode: "expanded", rec: true, status: "quiz_trouble", topics: T(2) }),
         "missing-audio": () => ({ mode: "expanded", rec: true, status: "missing_audio", topics: T(2) }),
         making: () => ({ mode: "expanded", rec: true, status: "making", topics: T(2) }),
+        asking: () => ({ mode: "expanded", rec: true, status: "making", asking: true, topics: T(2) }),
+        "too-early": () => ({ mode: "expanded", rec: true, titleSaved: true, title: "Stanford CS229: Lecture 4", askNote: askNotes.too_early(25) }),
+        "nothing-new": () => ({ mode: "expanded", rec: true, topics: T(2), askNote: askNotes.empty }),
         lost: () => ({ mode: "expanded", rec: true, status: "lost", topics: T(2) }),
         signin: () => ({ mode: "expanded", signedOut: true }),
         waiting: () => Object.assign({ rec: true, topics: T(3) }, quizAt(1, A.slice(0, 1))),
@@ -226,6 +242,8 @@
     let sessionStart = Date.now()
     let timers = []
     let countdownTimer = null   // ticks the countdown; kept apart from timers, which stopping clears
+    let snoozed = null          // the quiz waiting behind "Later", so "Quiz me now!" can open it
+    let askTimer = null         // clears a "too early" note once it's no longer true, or gives up waiting
     let snoozeTimer = null      // brings a snoozed quiz back
     let statusTimer = null      // checks for silence and failed uploads while listening
     let quizClosedAt = 0        // the video was paused until then, so that silence doesn't count
@@ -423,6 +441,15 @@
         </div></div>`
     }
 
+    // "Quiz me now!" (#92). Hidden during a countdown, which has its own "Start now"
+    function askView() {
+        if (S.soon) return ""
+        return `<div class="stack-8">
+            <button type="button" class="btn btn-blue btn-lg" data-action="quizMe" ${S.asking || S.busy ? "disabled" : ""}>${S.asking ? "Making your quiz…" : "Quiz me now!"}</button>
+            <div class="center-note" role="status">${S.askNote || "Quizzes also start on their own as topics wrap up."}</div>
+        </div>`
+    }
+
     function sessionView() {
         if (!S.rec && !S.topics.length) {
             return `<div class="body"><div class="stack-12">
@@ -447,7 +474,7 @@
         // start and stop share the bottom spot; stop is secondary (white) so it doesn't compete
         // with the quiz, and is here because the wing's pause button is small and far up
         const cta = S.rec
-            ? `<div class="center-note">Questions appear here as topics wrap up.</div>
+            ? `${askView()}
                <button type="button" class="btn btn-white btn-lg" data-action="toggleRec" ${S.busy ? "disabled" : ""}>${ICON.stop}Stop listening</button>`
             : `<button type="button" class="btn btn-blue btn-lg" data-action="toggleRec" ${S.busy ? "disabled" : ""}>${ICON.mic}Start a new session</button>`
 
@@ -658,7 +685,7 @@
         // snoozed, and open the panel for the title box
         cancelCountdown()
         clearInterval(titleTimer)
-        set(Object.assign(modePatch("expanded"), { busy: true, error: "", status: null, topics: [], title: "", titleSaved: false, titleAuto: false, titleError: "" }))
+        set(Object.assign(modePatch("expanded"), { busy: true, error: "", status: null, asking: false, askNote: "", topics: [], title: "", titleSaved: false, titleAuto: false, titleError: "" }))
         if (DEMO) {
             sessionStart = Date.now()
             set({ busy: false, rec: true })
@@ -686,7 +713,7 @@
         clearInterval(statusTimer)
         quizClosedAt = 0
         statusTimer = setInterval(() => {
-            if (inQuiz() || S.soon) quizClosedAt = performance.now()
+            if (inQuiz() || S.soon || S.asking) quizClosedAt = performance.now()
             const status = captureStatus(quizClosedAt)
             if (status === S.status) return
             log(`status: ${status || "listening"}`)
@@ -695,15 +722,18 @@
     }
 
     async function stopListening() {
+        // before stop(): resuming needs to hear whether it's playing again already
+        if (S.asking && !DEMO) quiz.onQuizDone()
         set({ busy: true })
         clearTimers()
         clearInterval(titleTimer)
         clearInterval(statusTimer)
+        clearTimeout(askTimer)
         if (!DEMO) {
             await stop()   // renderer.js: flushes the last audio and ends the session
             log("Recording stopped")
         }
-        set({ busy: false, rec: false, status: null })
+        set({ busy: false, rec: false, status: null, asking: false, askNote: "" })
     }
 
     function toggleRec() {
@@ -718,8 +748,10 @@
     function announceQuiz(topic, questions, snoozes = 0) {
         quiz.open = true   // quiz.js stops polling: this quiz is taken
         clearInterval(countdownTimer)
+        clearTimeout(askTimer)
         const from = S.mode
         set({
+            asking: false, askNote: "",
             soon: { topic, questions, left: COUNTDOWN_S, start: Date.now(), from, snoozes },
             mode: from === "hidden" ? "island" : from,
         })
@@ -748,17 +780,63 @@
         const { topic, questions, from, snoozes } = S.soon
         set({ soon: null, mode: from === "hidden" && S.mode === "island" ? "hidden" : S.mode })
         log(`quiz snoozed for ${SNOOZE_MS / 1000} s`)
-        snoozeTimer = setTimeout(() => {
-            snoozeTimer = null
-            announceQuiz(topic, questions, snoozes + 1)
-        }, SNOOZE_MS)
+        if (!DEMO) quiz.onQuizDone()   // "Quiz me now!" had paused the video
+        snoozed = { topic, questions, snoozes }
+        snoozeTimer = setTimeout(unsnooze, SNOOZE_MS)
+    }
+
+    function unsnooze() {
+        clearTimeout(snoozeTimer)
+        snoozeTimer = null
+        announceQuiz(snoozed.topic, snoozed.questions, snoozed.snoozes + 1)
+    }
+
+    // the quiz that was asked for isn't coming: say why, and let the video play on
+    function noQuiz(reason) {
+        clearTimeout(askTimer)
+        set({ asking: false, askNote: askNotes[reason] || "" })
+        quiz.onQuizDone()
+    }
+
+    // "Quiz me now!": the quiz arrives like any other, through quiz.onPending and its countdown
+    async function quizMe() {
+        if (S.asking || S.soon || !S.rec) return
+        if (snoozeTimer) {   // there's already one waiting behind "Later"
+            if (!DEMO) quiz.onQuizShown()
+            return unsnooze()
+        }
+        clearTimeout(askTimer)
+        set({ asking: true, askNote: "" })
+        if (DEMO) return later(3000, () => announceQuiz(DEMO_QUIZ.topic, DEMO_QUIZ.questions))
+        const sessionId = currentSessionId()
+        let reply
+        try {
+            reply = await requestQuiz()   // quiz.js
+        } catch (err) {
+            log(err.message)
+            reply = { status: "error" }
+        }
+        if (!S.rec || S.busy || currentSessionId() !== sessionId) return   // stopped meanwhile
+        log(`quiz requested: ${reply.status}`)
+        if (reply.status === "started" || reply.status === "in_progress") {
+            if (!S.asking) return   // it arrived already
+            quiz.onQuizShown()      // media.js pauses the video now, not when the quiz opens
+            askTimer = setTimeout(() => noQuiz("failed"), ASK_GIVE_UP_MS)
+            return
+        }
+        const early = reply.status === "too_early"
+        set({ asking: false, askNote: early ? askNotes.too_early(reply.seconds_left) : askNotes[reply.status] })
+        if (early) askTimer = setTimeout(() => set({ askNote: "" }), reply.seconds_left * 1000)
     }
 
     // drop a countdown or a snoozed quiz without opening it (a new session is starting)
     function cancelCountdown() {
         clearInterval(countdownTimer)
         clearTimeout(snoozeTimer)
-        if (S.soon || snoozeTimer) quiz.open = false
+        if (S.soon || snoozeTimer) {
+            quiz.open = false
+            if (!DEMO) quiz.onQuizDone()   // the video may be paused for it already
+        }
         snoozeTimer = null
         if (S.soon) S = Object.assign({}, S, { soon: null })
     }
@@ -918,6 +996,7 @@
         next,
         finish,
         quizNow,
+        quizMe,
         snooze,
     }
 
@@ -984,9 +1063,12 @@
 
     if (!DEMO) {
         quiz.onPending = (pending) => announceQuiz(pending.topic, pending.questions)
+        quiz.onNoQuestions = noQuiz
         capture.onEnded = () => {
             clearInterval(statusTimer)
-            set({ rec: false, busy: false, status: null, error: "Listening stopped: the audio capture ended." })
+            clearTimeout(askTimer)
+            if (S.asking) quiz.onQuizDone()
+            set({ rec: false, busy: false, status: null, asking: false, askNote: "", error: "Listening stopped: the audio capture ended." })
         }
         auth.onSignedOut = () => {
             if (S.signedOut) return   // every failed upload lands here: show the screen once
