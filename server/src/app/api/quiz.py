@@ -11,7 +11,7 @@ from app.db.models import Session
 from app.api.sessions import live_sessions
 from app.config import settings
 
-router = APIRouter(prefix="/quiz", tags=["quiz"])
+router = APIRouter(prefix="/sessions", tags=["quiz"])
 
 
 class QuizRequestOut(BaseModel):
@@ -30,6 +30,10 @@ async def request_quiz(session: Session = Depends(get_owned_session)) -> QuizReq
         # rounded up, so it never says 0 seconds while still refusing
         return QuizRequestOut(status="too_early", seconds_left=math.ceil(left))
 
-    # 3. live.making?            -> in_progress
-    # 4. nothing in the buffer?  -> no_speech
-    # 5. otherwise               -> started (no quiz created yet)
+    if live.making:
+        return QuizRequestOut(status="in_progress")
+
+    if live.buffer.last_end == 0:
+        return QuizRequestOut(status="no_speech")
+
+    return QuizRequestOut(status="started")
