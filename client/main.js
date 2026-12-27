@@ -1,9 +1,11 @@
-const {app, BrowserWindow, desktopCapturer, ipcMain, screen, session, globalShortcut, systemPreferences, safeStorage } = require("electron")
+const {app, BrowserWindow, desktopCapturer, ipcMain, screen, session, globalShortcut, systemPreferences, safeStorage, shell } = require("electron")
 const fs = require("node:fs")
 const path = require("node:path")
 const { execFile, execFileSync } = require("node:child_process")
 
 const PROD_URL = "https://3.150.191.215.sslip.io"
+// System Settings > Privacy & Security > Screen & System Audio Recording
+const RECORDING_SETTINGS = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
 const API_URL = process.env.FRIZZ_API_URL || (app.isPackaged ? PROD_URL : "http://127.0.0.1:8000")
 
 const RELEASES = "https://github.com/bgao8/Learning-Reinforcement/releases/latest"
@@ -245,6 +247,9 @@ app.whenReady().then(() => {
     ipcMain.handle("save-token", (_e, token) => {
         fs.writeFileSync(tokenFile(), safeStorage.encryptString(token), { mode: 0o600 })
     })
+
+    // "No access": the page where recording is allowed
+    ipcMain.handle("open-recording-settings", () => shell.openExternal(RECORDING_SETTINGS))
 
     session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
         try {
