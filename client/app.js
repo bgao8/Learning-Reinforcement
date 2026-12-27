@@ -13,9 +13,9 @@
 // quiz.js, pause/resume from media.js. Demo mode (a plain browser, or ?demo / ?preset=<name>)
 // runs on built-in data, so every screen can be designed and screenshotted without the audio
 // pipeline or the server. Presets: hidden, idle, empty, listening, title, title-auto, session, stopped,
-// ended, signin, waiting, question, answered, short, graded, done, countdown (collapsed) and
-// countdown-panel (open). Add &nonotch=1 for the floating
-// capsule used on screens without a notch.
+// ended, access, offline-start, starting, no-sound, unheard, paused, offline, lost, signin,
+// waiting, question, answered, short, graded, done, countdown (collapsed) and countdown-panel
+// (open). Add &nonotch=1 for the floating capsule used on screens without a notch.
 //
 // The island element stays in the page and only its contents are rebuilt, so CSS can animate
 // its size between modes. render() is the only place innerHTML is used. Every string from the
@@ -105,6 +105,7 @@
         rec: false,
         busy: false,          // starting or stopping: the record buttons are disabled
         error: "",
+        status: null,         // a key of STATUS: what's wrong with listening, if anything
         signedOut: false,     // no working access code: the code screen replaces the session view (#78)
         code: "",             // the access code being typed
         codeSaving: false,
@@ -131,6 +132,20 @@
         //   it interrupted, to return to after the quiz; snoozes: how often "Later" was used
         soon: null,
     }
+
+    // What the bar says instead of "Listening", and the panel's explanation. captureStatus
+    // (renderer.js) picks one while recording; access and offline-start come from a failed start.
+    //   calm: not a problem, so no warning color; settings: offer the recording-permission page
+    const STATUS = {
+        access: { bar: "No access", text: "Frizz isn't allowed to hear your Mac yet. Turn it on under Screen & System Audio Recording, then quit and reopen Frizz.", settings: true },
+        "offline-start": { bar: "Offline", text: "Can't reach the Frizz server. Check your internet and try again." },
+        lost: { bar: "Cut off", text: "The Frizz server lost this session. Stop listening, then start a new one." },
+        offline: { bar: "Offline", text: "Can't send audio to the Frizz server. Check your internet. Frizz will catch up when it's back." },
+        unheard: { bar: "No sound", text: "Frizz hasn't heard anything yet. Is your video playing? If it is, check that Frizz is allowed to record.", settings: true },
+        silent: { bar: "No sound", text: "Frizz can't hear anything. Is your video playing?" },
+        paused: { bar: "Paused", text: "Play your video to continue.", calm: true },
+    }
+    const STATUS_MS = 1000      // how often to check
 
     const COUNTDOWN_S = 5       // "Quiz in 5, 4, 3, 2, 1", then the quiz opens and the video pauses
     const SNOOZE_MS = 30000     // "Later" pushes the quiz back this long...
@@ -179,6 +194,14 @@
         session: () => ({ mode: "expanded", rec: true, titleSaved: true, title: "Stanford CS229: Lecture 4", topics: T(2) }),
         stopped: () => ({ topics: T(3) }),
         ended: () => ({ mode: "expanded", titleSaved: true, title: "Stanford CS229: Lecture 4", topics: T(3) }),
+        access: () => ({ mode: "expanded", status: "access" }),
+        "offline-start": () => ({ mode: "expanded", status: "offline-start" }),
+        starting: () => ({ mode: "expanded", busy: true }),
+        "no-sound": () => ({ mode: "expanded", rec: true, status: "silent", titleSaved: true, title: "Stanford CS229: Lecture 4" }),
+        unheard: () => ({ mode: "expanded", rec: true, status: "unheard" }),
+        paused: () => ({ rec: true, status: "paused" }),
+        offline: () => ({ mode: "expanded", rec: true, status: "offline", topics: T(2) }),
+        lost: () => ({ mode: "expanded", rec: true, status: "lost", topics: T(2) }),
         signin: () => ({ mode: "expanded", signedOut: true }),
         waiting: () => Object.assign({ rec: true, topics: T(3) }, quizAt(1, A.slice(0, 1))),
         question: () => Object.assign({ mode: "expanded", rec: true, topics: T(3) }, quizAt(0, [])),
@@ -197,6 +220,8 @@
     let timers = []
     let countdownTimer = null   // ticks the countdown; kept apart from timers, which stopping clears
     let snoozeTimer = null      // brings a snoozed quiz back
+    let statusTimer = null      // checks for silence and failed uploads while listening
+    let quizClosedAt = 0        // the video was paused until then, so that silence doesn't count
     let titleTimer = null       // looks for the playing video's title early in a session
 
     // the island: built once and kept, so its size can animate; render() fills band and content
@@ -297,7 +322,8 @@
     function bandView() {
         let text
         // the video is paused during a quiz, so the waveform rests too (still listening, though)
-        let right = wave(S.rec && !inQuiz())
+        const status = STATUS[S.status]
+        let right = wave(S.rec && !inQuiz() && !status)
         if (S.soon) {
             // the number is its own element, rebuilt each second, so its pop animation replays
             text = `<span class="wing-text accent">Quiz in <span class="tick">${S.soon.left}</span></span>`
@@ -307,6 +333,10 @@
             text = S.view === "done"
                 ? `<span class="wing-text accent">Results ready</span>`
                 : `<span class="wing-text accent">Quiz · ${remaining()} left</span>`
+        } else if (S.busy) {
+            text = `<span class="wing-text muted">${S.rec ? "Stopping…" : "Starting…"}</span>`
+        } else if (status) {
+            text = `<span class="wing-text ${status.calm ? "muted" : "warn"}">${status.bar}</span>`
         } else if (S.rec) {
             text = `<span class="wing-text">Listening</span>`
         } else if (S.topics.length) {
@@ -359,6 +389,19 @@
         </div>`
     }
 
+    // the bar's status, spelled out
+    function statusView() {
+        const status = STATUS[S.status]
+        if (!status) return ""
+        const settings = status.settings
+            ? `<div><button type="button" class="btn btn-white btn-sm" data-action="openSettings">Open Settings</button></div>`
+            : ""
+        return `<div class="card pad" role="status">
+            <div class="eyebrow ${status.calm ? "" : "warn"}">${status.bar}</div>
+            <div class="copy">${status.text}</div>${settings}
+        </div>`
+    }
+
     // first launch, or the code was rejected (#78)
     function signinView() {
         const can = S.code.trim() && !S.codeSaving
@@ -376,7 +419,8 @@
     function sessionView() {
         if (!S.rec && !S.topics.length) {
             return `<div class="body"><div class="stack-12">
-                <div class="lead">Ready when you are</div>
+                ${statusView()}
+                <div class="lead">${S.busy ? "Getting ready to listen" : "Ready when you are"}</div>
                 <div class="copy">Play a lecture or video. Frizz listens, notices when the topic changes, and pauses the video for a short quiz.</div>
                 <button type="button" class="btn btn-blue btn-lg" data-action="toggleRec" ${S.busy ? "disabled" : ""}>${ICON.mic}Start listening</button>
                 ${errorView()}
@@ -401,7 +445,7 @@
             : `<button type="button" class="btn btn-blue btn-lg" data-action="toggleRec" ${S.busy ? "disabled" : ""}>${ICON.mic}Start a new session</button>`
 
         return `<div class="body">
-            ${soonView()}
+            ${soonView()}${statusView()}
             <div class="stack-4"><div class="eyebrow">${heading.eyebrow}</div><div class="title">${esc(heading.title)}</div>${note}</div>
             ${titleView()}${topics}${cta}${errorView()}
         </div>`
@@ -607,34 +651,52 @@
         // snoozed, and open the panel for the title box
         cancelCountdown()
         clearInterval(titleTimer)
-        set(Object.assign(modePatch("expanded"), { busy: true, error: "", topics: [], title: "", titleSaved: false, titleAuto: false, titleError: "" }))
+        set(Object.assign(modePatch("expanded"), { busy: true, error: "", status: null, topics: [], title: "", titleSaved: false, titleAuto: false, titleError: "" }))
         if (DEMO) {
             sessionStart = Date.now()
             set({ busy: false, rec: true })
             later(4000, () => announceQuiz(DEMO_QUIZ.topic, DEMO_QUIZ.questions))
             return
         }
-        await start()   // renderer.js: logs its own errors and leaves no session on failure
-        if (currentSessionId()) {
+        const problem = await start()   // renderer.js: logs its own errors and leaves no session on failure
+        if (!problem) {
             sessionStart = Date.now()
             log("Recording started")
             set({ busy: false, rec: true })
             watchTitle(currentSessionId())
+            watchStatus()
         } else {
-            log("Recording failed to start")
-            set({ busy: false, error: "Couldn't start listening. Is the server running, and is screen recording allowed?" })
+            log(`Recording failed to start: ${problem}`)
+            if (S.signedOut) set({ busy: false })   // the code screen already explains it
+            else if (problem === "error") set({ busy: false, error: "Couldn't start listening. Try again in a minute." })
+            else set({ busy: false, status: problem === "offline" ? "offline-start" : problem })
         }
+    }
+
+    // renders only when the status changes. During a quiz or its countdown silence is expected,
+    // so only the upload problems count.
+    function watchStatus() {
+        clearInterval(statusTimer)
+        quizClosedAt = 0
+        statusTimer = setInterval(() => {
+            if (inQuiz() || S.soon) quizClosedAt = performance.now()
+            const status = captureStatus(quizClosedAt)
+            if (status === S.status) return
+            log(`status: ${status || "listening"}`)
+            set({ status })
+        }, STATUS_MS)
     }
 
     async function stopListening() {
         set({ busy: true })
         clearTimers()
         clearInterval(titleTimer)
+        clearInterval(statusTimer)
         if (!DEMO) {
             await stop()   // renderer.js: flushes the last audio and ends the session
             log("Recording stopped")
         }
-        set({ busy: false, rec: false })
+        set({ busy: false, rec: false, status: null })
     }
 
     function toggleRec() {
@@ -839,6 +901,7 @@
         toggleRec,
         saveTitle,
         submitCode,
+        openSettings: () => { if (!DEMO) window.api.openRecordingSettings() },
         pick: (el) => {
             const q = S.quiz[S.q]
             if (q && q.options) submit(q.options[Number(el.dataset.i)])
@@ -914,7 +977,10 @@
 
     if (!DEMO) {
         quiz.onPending = (pending) => announceQuiz(pending.topic, pending.questions)
-        capture.onEnded = () => set({ rec: false, busy: false, error: "Listening stopped: the audio capture ended." })
+        capture.onEnded = () => {
+            clearInterval(statusTimer)
+            set({ rec: false, busy: false, status: null, error: "Listening stopped: the audio capture ended." })
+        }
         auth.onSignedOut = () => {
             if (S.signedOut) return   // every failed upload lands here: show the screen once
             const patch = inQuiz() ? {} : modePatch("expanded")

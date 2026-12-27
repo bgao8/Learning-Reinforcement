@@ -14,7 +14,13 @@ async function apiFetch(path, options = {}) {
     if (token) {
         headers.Authorization = `Bearer ${token}`
     }
-    const res = await fetch(`${url}${path}`, { ...options, headers })
+    let res
+    try {
+        res = await fetch(`${url}${path}`, { ...options, headers })
+    } catch (err) {
+        err.offline = true   // no answer at all, as opposed to an error from the server
+        throw err
+    }
     if (res.status === 401) {
         window.api.log("[auth] access code missing or rejected")
         // a request sent before a new code was entered can still fail late: ignore that one
@@ -83,15 +89,45 @@ async function saveSessionTitle(sessionId, title) {
 }
 
 const CHUNK = 16000 * 5
+const UPLOAD_TIMEOUT_MS = 60000   // the server transcribes before it answers, so allow for a slow one
+const RETRY_MS = 3000
 
 async function uploadChunk(sessionId, seq, samples) {
     const res = await apiFetch(`/sessions/${sessionId}/chunks?seq=${seq}`, {
         method: "POST",
         headers: { "Content-Type": "application/octet-stream" },
-        body: samples
+        body: samples,
+        signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     })
-    if (!res.ok) {
-        throw new Error(`chunk ${seq} failed: ${res.status}`)
+    if (res.ok) return
+
+    const err = new Error(`chunk ${seq} failed: ${res.status}`)
+    err.status = res.status
+    if (res.status === 409) {
+        const { detail } = await res.json().catch(() => ({}))
+        // the server already has this chunk: an earlier try arrived, but its answer didn't
+        if (detail === `expected seq ${seq + 1}`) return
+        err.lost = true   // the server no longer has this session (it restarted)
+    }
+    throw err
+}
+
+// The server only takes chunks in order, so one that's skipped gets every later one rejected.
+// Keep trying the same chunk until it goes through; the ones behind it wait in rec.uploads.
+async function uploadInOrder(rec, seq, samples) {
+    while (!rec.lost) {
+        try {
+            await uploadChunk(rec.sessionId, seq, samples)
+            rec.failures = 0
+            return
+        } catch (err) {
+            window.api.log(err.message)
+            // stopping: don't hold up the stop by retrying; without this chunk the rest are useless
+            if (err.lost || rec.stopping) rec.lost = true
+            else if (err.status !== 401) rec.failures++   // 401 has its own screen, and waits for a new code
+            if (rec.lost) return
+            await new Promise((resolve) => setTimeout(resolve, RETRY_MS))
+        }
     }
 }
 
@@ -111,9 +147,7 @@ function takePending(rec) {
 // sends a chunk only after the previous finishes
 function queueUpload(rec, samples) {
     const seq = rec.seq++
-    rec.uploads = rec.uploads
-        .then(() => uploadChunk(rec.sessionId, seq, samples))
-        .catch(err => window.api.log(err.message))
+    rec.uploads = rec.uploads.then(() => uploadInOrder(rec, seq, samples))
 }
 
 
@@ -133,6 +167,22 @@ function isAudible() {
     return recording !== null && performance.now() - lastLoudAt < AUDIBLE_WINDOW_MS
 }
 
+const OFFLINE_AFTER = 3        // failed uploads in a row before calling it offline
+const NO_SOUND_MS = 20000
+const PAUSED_MS = 120000
+
+// what's wrong with the recording, or null: a key of STATUS in app.js, most serious first.
+// quietFrom: don't count silence from before this time (the video is paused during a quiz).
+function captureStatus(quietFrom = 0) {
+    if (!recording) return null
+    const { rec } = recording
+    if (rec.lost) return "lost"
+    if (rec.failures >= OFFLINE_AFTER) return "offline"
+    const quiet = performance.now() - Math.max(lastLoudAt, rec.startedAt, quietFrom)
+    if (quiet < NO_SOUND_MS) return null
+    if (lastLoudAt === 0) return "unheard"   // nothing since the start: maybe a permission, not a pause
+    return quiet < PAUSED_MS ? "silent" : "paused"
+}
 
 let recording = null
 
@@ -144,20 +194,22 @@ function currentSessionId() {
     return recording ? recording.sessionId : null
 }
 
+// Resolves null once recording, or why it couldn't start: "access" | "offline" | "error"
 async function start() {
     let stream
     try {
         stream = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: false })
     } catch (err) {
-        console.error("getDisplayMedia failed", err.message)
-        return
+        // macOS doesn't say why; a missing recording permission is by far the usual reason
+        window.api.log(`getDisplayMedia failed: ${err.message}`)
+        return "access"
     }
     
     const track = stream.getAudioTracks()[0]
     if (!track) {
-        console.error("No audio track returned")
+        window.api.log("No audio track returned")
         stream.getTracks().forEach(t => t.stop())
-        return
+        return "access"
     }
 
     // fires only if the track dies on its own (e.g. capture permission revoked),
@@ -192,7 +244,8 @@ async function start() {
         node.connect(sink)
         sink.connect(context.destination)
 
-        const rec = { pending: [], pendingLen: 0, seq: 0, uploads: Promise.resolve(), sessionId: null }
+        const rec = { pending: [], pendingLen: 0, seq: 0, uploads: Promise.resolve(), sessionId: null,
+            startedAt: performance.now(), failures: 0, lost: false, stopping: false }
         lastLoudAt = 0
         node.port.onmessage = (e) => {
             // each batch is 4096 samples = 256 ms at 16 kHz
@@ -208,12 +261,13 @@ async function start() {
         window.api.log(`Session started: ${rec.sessionId} sampleRate=${context.sampleRate}`)
         recording = { stream, track, context, source, node, sessionId: rec.sessionId, rec }
         startQuizPolling(rec.sessionId)
+        return null
     } catch(err) {
         window.api.log(`Audio setup failed: ${err.message}`)
         track.stop()
         // context is undefined if new AudioContext() itself threw
         context?.close()
-        return
+        return err.offline ? "offline" : "error"
     }
 }
 
@@ -221,6 +275,7 @@ async function stop() {
     // safe to call from onended even if a click already stopped it
     if (!recording) return
     const { sessionId, rec } = recording
+    rec.stopping = true
     recording.source.disconnect()
     recording.node.disconnect()
     recording.track.stop()

@@ -97,6 +97,7 @@ body:not(.no-notch) .island.mode-hidden .catch {
 .wing-text { font-size: 12px; font-weight: 500; color: #FFFFFF; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wing-text.accent { color: var(--accent-text); font-weight: 600; }
 .wing-text.muted  { color: var(--muted); }
+.wing-text.warn   { color: var(--warn-text); }
 /* play / pause: start or stop listening without opening the panel. Accent-colored in both states, so the
    island stands out on a black screen (a full-screen video, the dark-mode menu bar) */
 .wing-btn {
@@ -219,7 +220,7 @@ body:not(.no-notch) .island.mode-hidden .catch {
 .lead  { font-size: 15px; font-weight: 600; line-height: 21px; }
 .copy  { font-size: 13px; line-height: 19px; color: var(--muted); }
 .hint  { font-size: 11px; color: var(--muted); }
-.hint.warn { color: var(--warn-text); }
+.hint.warn, .eyebrow.warn { color: var(--warn-text); }
 .error { font-size: 12px; line-height: 18px; color: var(--warn-text); }
 .stack-4 { display: flex; flex-direction: column; gap: 4px; }
 .stack-8 { display: flex; flex-direction: column; gap: 8px; }
