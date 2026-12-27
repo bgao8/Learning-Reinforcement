@@ -10,6 +10,7 @@ const quiz = {
     timer: null,
     stopAt: null,          // set when recording stops; polling ends at this time
     open: false,           // a quiz is on screen (set by app.js); no polling until it closes
+    status: null,          // the server's side of the recording: "quiz_trouble" | "missing_audio" | "making" | null
     onPending: () => {},   // app.js: a quiz with unanswered questions is ready
     // #20 hooks, set by media.js: pause the video when a quiz opens, resume when it closes
     onQuizShown: () => {},
@@ -20,6 +21,7 @@ function startQuizPolling(sessionId) {
     stopQuizTimer()
     quiz.sessionId = sessionId
     quiz.stopAt = null
+    quiz.status = null
     quiz.timer = setInterval(pollPending, POLL_MS)
 }
 
@@ -43,6 +45,8 @@ async function pollPending() {
         const res = await apiFetch(`/sessions/${quiz.sessionId}/questions/pending`)
         if (!res.ok) throw new Error(`pending failed: ${res.status}`)
         const pending = await res.json()
+        // questions are here, so nothing is being made; polling now rests until the quiz closes
+        quiz.status = pending.questions.length > 0 ? null : pending.status || null
         if (pending.questions.length > 0 && !quiz.open) quiz.onPending(pending)
     } catch (err) {
         window.api.log(err.message)

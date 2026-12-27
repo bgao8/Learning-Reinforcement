@@ -205,3 +205,34 @@ async def test_failed_window_is_skipped_and_the_next_still_transcribed(caplog):
     assert [p.text for p in second] == ["word2"]
     assert live.buffer.last(1000) == "word2"
     assert "not transcribed" in caplog.text
+
+
+class SwitchableTranscriber(FakeTranscriber):
+    down = True
+
+    async def transcribe_words(self, samples, prompt=None):
+        if self.down:
+            raise TranscriptionError("Groq 429")
+        return await super().transcribe_words(samples, prompt)
+
+
+async def test_status_reports_missing_audio_after_three_failures_until_one_works():
+    fake = SwitchableTranscriber()
+    live = LiveSession(fake)
+    await live.add_chunk(0, loud(11))    # two windows fail
+    assert live.status is None
+    await live.add_chunk(1, loud(5))     # a third
+    assert live.status == "missing_audio"
+    fake.down = False
+    await live.add_chunk(2, loud(5))
+    assert live.status is None
+
+
+def test_status_shows_the_most_serious_first():
+    live = LiveSession(FakeTranscriber())
+    live.making = 1
+    assert live.status == "making"
+    live.stt_failures = 3
+    assert live.status == "missing_audio"
+    live.quiz_failures = 1
+    assert live.status == "quiz_trouble"

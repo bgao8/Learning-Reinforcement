@@ -178,8 +178,9 @@ function captureStatus(quietFrom = 0) {
     const { rec } = recording
     if (rec.lost) return "lost"
     if (rec.failures >= OFFLINE_AFTER) return "offline"
+    if (quiz.status && quiz.status !== "making") return quiz.status   // from the server (quiz.js)
     const quiet = performance.now() - Math.max(lastLoudAt, rec.startedAt, quietFrom)
-    if (quiet < NO_SOUND_MS) return null
+    if (quiet < NO_SOUND_MS) return quiz.status
     if (lastLoudAt === 0) return "unheard"   // nothing since the start: maybe a permission, not a pause
     return quiet < PAUSED_MS ? "silent" : "paused"
 }

@@ -8,7 +8,9 @@ from fastapi.testclient import TestClient
 from app.api.deps import get_current_user
 from app.db.models import Attempt, Question, Quiz, Session, User
 from app.db.session import get_db
+from app.api.sessions import live_sessions
 from app.main import app
+from app.stt.live import LiveSession
 
 T0 = datetime(2026, 11, 12, tzinfo=UTC)
 
@@ -49,7 +51,7 @@ def pending(api, session_id):
 
 
 def test_nothing_pending(api, recording):
-    assert pending(api, recording.session_id) == {"quiz_id": None, "topic": None, "questions": []}
+    assert pending(api, recording.session_id) == {"quiz_id": None, "topic": None, "questions": [], "status": None}
 
 
 def test_returns_oldest_quiz_with_its_questions(api, db, recording):
@@ -115,6 +117,15 @@ def test_other_sessions_quizzes_are_ignored(api, db, user, recording):
     db.flush()
     add_question(db, add_quiz(db, elsewhere.session_id), "elsewhere")
     assert pending(api, recording.session_id)["questions"] == []
+
+
+def test_status_of_the_live_recording_is_sent_with_and_without_questions(api, db, recording, monkeypatch):
+    live = LiveSession(None)
+    live.making = 1
+    monkeypatch.setitem(live_sessions, recording.session_id, live)
+    assert pending(api, recording.session_id)["status"] == "making"
+    add_question(db, add_quiz(db, recording.session_id), "q")
+    assert pending(api, recording.session_id)["status"] == "making"
 
 
 def test_unknown_session_is_404(api):

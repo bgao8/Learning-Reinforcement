@@ -13,7 +13,8 @@
 // quiz.js, pause/resume from media.js. Demo mode (a plain browser, or ?demo / ?preset=<name>)
 // runs on built-in data, so every screen can be designed and screenshotted without the audio
 // pipeline or the server. Presets: hidden, idle, empty, listening, title, title-auto, session, stopped,
-// ended, access, offline-start, starting, no-sound, unheard, paused, offline, lost, signin,
+// ended, access, offline-start, starting, no-sound, unheard, paused, offline, lost,
+// quiz-trouble, missing-audio, making, signin,
 // waiting, question, answered, short, graded, done, countdown (collapsed) and countdown-panel
 // (open). Add &nonotch=1 for the floating capsule used on screens without a notch.
 //
@@ -135,7 +136,7 @@
 
     // What the bar says instead of "Listening", and the panel's explanation. captureStatus
     // (renderer.js) picks one while recording; access and offline-start come from a failed start.
-    //   calm: not a problem, so no warning color; settings: offer the recording-permission page
+    //   calm: not a problem, so no warning color; wave: the waveform keeps moving; settings: offer the recording-permission page
     const STATUS = {
         access: { bar: "No access", text: "Frizz isn't allowed to hear your Mac yet. Turn it on under Screen & System Audio Recording, then quit and reopen Frizz.", settings: true },
         "offline-start": { bar: "Offline", text: "Can't reach the Frizz server. Check your internet and try again." },
@@ -143,6 +144,9 @@
         offline: { bar: "Offline", text: "Can't send audio to the Frizz server. Check your internet. Frizz will catch up when it's back." },
         unheard: { bar: "No sound", text: "Frizz hasn't heard anything yet. Is your video playing? If it is, check that Frizz is allowed to record.", settings: true },
         silent: { bar: "No sound", text: "Frizz can't hear anything. Is your video playing?" },
+        quiz_trouble: { bar: "No quizzes", text: "Frizz is having trouble making quizzes. It's still listening and will keep trying." },
+        missing_audio: { bar: "Audio gaps", text: "Some of what's playing isn't being written down, so quizzes may skip parts of it. Frizz will keep trying." },
+        making: { bar: "Making quiz", text: "Writing questions about what you just heard.", calm: true, wave: true },
         paused: { bar: "Paused", text: "Play your video to continue.", calm: true },
     }
     const STATUS_MS = 1000      // how often to check
@@ -201,6 +205,9 @@
         unheard: () => ({ mode: "expanded", rec: true, status: "unheard" }),
         paused: () => ({ rec: true, status: "paused" }),
         offline: () => ({ mode: "expanded", rec: true, status: "offline", topics: T(2) }),
+        "quiz-trouble": () => ({ mode: "expanded", rec: true, status: "quiz_trouble", topics: T(2) }),
+        "missing-audio": () => ({ mode: "expanded", rec: true, status: "missing_audio", topics: T(2) }),
+        making: () => ({ mode: "expanded", rec: true, status: "making", topics: T(2) }),
         lost: () => ({ mode: "expanded", rec: true, status: "lost", topics: T(2) }),
         signin: () => ({ mode: "expanded", signedOut: true }),
         waiting: () => Object.assign({ rec: true, topics: T(3) }, quizAt(1, A.slice(0, 1))),
@@ -323,7 +330,7 @@
         let text
         // the video is paused during a quiz, so the waveform rests too (still listening, though)
         const status = STATUS[S.status]
-        let right = wave(S.rec && !inQuiz() && !status)
+        let right = wave(S.rec && !inQuiz() && (!status || status.wave))
         if (S.soon) {
             // the number is its own element, rebuilt each second, so its pop animation replays
             text = `<span class="wing-text accent">Quiz in <span class="tick">${S.soon.left}</span></span>`
