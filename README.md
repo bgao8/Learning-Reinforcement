@@ -102,17 +102,30 @@ In **System Settings > Privacy & Security**, allow the app you launched from (e.
 
 Quit and reopen your terminal app, then run the last command from step 4 again. Play a lecture, click the island at the top of your screen (or press `Cmd+Shift+K`) to open the panel, and start listening.
 
-### Optional: run models locally
-Add any of these to `.env` and restart the backend:
-```bash
-# Transcribe with local Whisper instead of Groq (the model downloads on first use)
-STT_PROVIDER=mlx
+### Optional: use less data, or run offline
+Settings files in the repo root switch where the models run. Each one holds only what differs from `.env`, and is ignored by git, so create the ones you need.
 
-# Detect topic shifts with Ollama instead of Claude (run `ollama pull qwen2.5:7b` first)
+`.env.travel` transcribes on your Mac (Apple Silicon only) and still uses Claude, so no audio is uploaded:
+```bash
+STT_PROVIDER=mlx
+```
+
+`.env.offline` runs everything on your Mac:
+```bash
+STT_PROVIDER=mlx
+HF_HUB_OFFLINE=1
 FAST_PROVIDER=ollama
 FAST_MODEL=qwen2.5:7b
+SMART_PROVIDER=ollama
+SMART_MODEL=qwen2.5:7b
 ```
-Question generation and grading still use Claude.
+
+While you still have internet, use `.env.travel` once so the Whisper model downloads, and run `ollama pull qwen2.5:7b`. Then, from `server/`, start the backend with one of them:
+```bash
+uvicorn app.main:app --reload --env-file ../.env.travel
+uvicorn app.main:app --reload --env-file ../.env.offline   # run `OLLAMA_CONTEXT_LENGTH=8192 ollama serve` first
+```
+Offline quizzes are weaker: the prompts are tuned for Claude, and some have no usable questions.
 
 ### Run the tests
 From `server/`, with the virtual environment active:
