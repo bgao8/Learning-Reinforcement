@@ -8,6 +8,7 @@
 // was opened from; Escape, the minimize button and finishing a quiz do the same. A ready quiz
 // counts down in the island first ("Quiz in 5, 4, 3, 2, 1"), then opens the panel and pauses
 // the video. Clicking the island during the countdown opens it now; "Later" pushes it back once.
+// A quiz asked for with "Quiz me now!" skips the countdown and opens as soon as it's ready.
 //
 // Real mode (in Electron): capture and the session API come from renderer.js, quiz data from
 // quiz.js, pause/resume from media.js. Demo mode (a plain browser, or ?demo / ?preset=<name>)
@@ -776,16 +777,21 @@
         return S.rec ? stopListening() : startListening()
     }
 
+    // questions are ready. A quiz the user asked for and is waiting on opens right away
+    function quizReady(topic, questions) {
+        if (S.asking) openQuiz(topic, questions)
+        else announceQuiz(topic, questions)
+    }
+
     // push, not pull: a ready quiz announces itself with a countdown, then opens on its own and
     // pauses the video, so it can't be ignored. From hidden, the island grows out so the
     // countdown shows; from is remembered so the quiz returns there when it's done.
     function announceQuiz(topic, questions, snoozes = 0) {
         quiz.open = true   // quiz.js stops polling: this quiz is taken
         clearInterval(countdownTimer)
-        clearTimeout(askTimer)
         const from = S.mode
         set({
-            asking: false, askNote: "", titleDone: true,
+            askNote: "", titleDone: true,
             soon: { topic, questions, left: COUNTDOWN_S, start: Date.now(), from, snoozes },
             mode: from === "hidden" ? "island" : from,
         })
@@ -849,16 +855,18 @@
         quiz.onQuizDone()
     }
 
-    // "Quiz me now!": the quiz arrives like any other, through quiz.onPending and its countdown
+    // "Quiz me now!": the quiz arrives like any other, through quiz.onPending, but opens without
+    // a countdown (quizReady)
     async function quizMe() {
         if (S.asking || S.soon || !S.rec || askLeft() > 0) return
         if (snoozeTimer) {   // there's already one waiting behind "Later"
-            if (!DEMO) quiz.onQuizShown()
-            return unsnooze()
+            clearTimeout(snoozeTimer)
+            snoozeTimer = null
+            return openQuiz(snoozed.topic, snoozed.questions)
         }
         clearTimeout(askTimer)
         set({ asking: true, askNote: "" })
-        if (DEMO) return later(3000, () => announceQuiz(DEMO_QUIZ.topic, DEMO_QUIZ.questions))
+        if (DEMO) return later(3000, () => quizReady(DEMO_QUIZ.topic, DEMO_QUIZ.questions))
         const sessionId = currentSessionId()
         let reply
         try {
@@ -895,10 +903,12 @@
 
     // from: the mode before the countdown; the quiz returns there when it's done
     function openQuiz(topic, questions, from = S.mode) {
-        quiz.open = true
+        quiz.open = true   // quiz.js stops polling: this quiz is taken
+        clearTimeout(askTimer)
         const name = topic || "Quick check"
         set({
             mode: "expanded", back: from === "expanded" ? S.back : from, soon: null,
+            asking: false, askNote: "", titleDone: true,
             view: "quiz", topic: name, quiz: questions,
             topics: S.topics.concat([{ name, time: fmtElapsed(Date.now() - sessionStart), score: null }]),
             quizRow: S.topics.length,
@@ -1133,7 +1143,7 @@
     }
 
     if (!DEMO) {
-        quiz.onPending = (pending) => announceQuiz(pending.topic, pending.questions)
+        quiz.onPending = (pending) => quizReady(pending.topic, pending.questions)
         quiz.onNoQuestions = noQuiz
         capture.onEnded = () => {
             clearInterval(statusTimer)
