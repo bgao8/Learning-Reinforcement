@@ -1,9 +1,11 @@
-"""Score the topic-shift prompt against the labeled cases in evals/topic_shift.jsonl.
+"""Score the topic-shift prompt against labeled cases, with FAST_MODEL.
 
-Run from server/ with the venv active and Ollama running:
-    python scripts/eval_topic_shift.py
+Run from server/ with the venv active (and Ollama running, if FAST_PROVIDER=ollama):
+    python scripts/eval_topic_shift.py                                # the hand-written cases
+    python scripts/eval_topic_shift.py evals/topic_shift_real.jsonl   # your own (topic_shift_cases.py)
 """
 
+import argparse
 import asyncio
 import json
 import time
@@ -20,9 +22,15 @@ def ratio(num: int, den: int) -> float:
     return num / den if den else 0.0
 
 
-async def main():
+async def main(path: Path):
     client = make_client("fast")
-    cases = [json.loads(line) for line in CASES.read_text().splitlines() if line.strip()]
+    cases = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    labeled = [case for case in cases if case["shift"] is not None]
+    if len(labeled) < len(cases):
+        print(f"skipping {len(cases) - len(labeled)} cases without a label")
+    cases = labeled
+    if not cases:
+        return
 
     print(f"model={settings.fast_model}  cases={len(cases)}\n")
 
@@ -68,4 +76,6 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    parser = argparse.ArgumentParser(description="Score the topic-shift prompt against labeled cases.")
+    parser.add_argument("cases", nargs="?", type=Path, default=CASES)
+    asyncio.run(main(parser.parse_args().cases))

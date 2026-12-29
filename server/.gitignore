@@ -9,3 +9,6 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+
+# transcripts of other people's videos (scripts/topic_shift_cases.py)
+evals/topic_shift_real.*
