@@ -1,6 +1,8 @@
 # Frizz
 A learning reinforcement tool that quizzes you on the lecture you're watching, as you watch it, and adapts questions based on what you already know.
 
+*Named after a certain teacher with a magical school bus.*
+
 ## The Problem
 In a classroom, a teacher stops to check understanding: they ask questions, notice confusion, and revisit weak spots. 
 
